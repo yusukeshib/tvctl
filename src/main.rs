@@ -1,3 +1,4 @@
+mod activate;
 mod auth;
 mod blackout;
 mod cast;

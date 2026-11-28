@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::activate;
 use crate::auth;
 use crate::blackout;
 use crate::cdp::{CLOSED_EVENT, Cdp};
@@ -490,12 +491,7 @@ impl Backend {
             }
         };
         // What was opened comes to the front.
-        let _ = inst.cdp.call(
-            "Page.bringToFront",
-            json!({}),
-            Some(&player.session_id),
-            Duration::from_secs(5),
-        );
+        focus(&inst, &player);
 
         // Plugins may ask to be navigated elsewhere first (e.g. to a canonical URL).
         let mut result = Value::Null;
@@ -590,6 +586,11 @@ impl Backend {
     pub fn window(&self, opts: &WindowOpts) -> Result<Value> {
         let (inst, player) = self.player(None)?;
         apply_window_opts(&inst, &player, opts)?;
+        // Entering fullscreen means watching, and the idle cursor hides only
+        // while Chrome is active.
+        if opts.fullscreen.is_some() {
+            focus(&inst, &player);
+        }
         let status = run_adapter(
             &inst,
             &player,
@@ -1184,6 +1185,22 @@ fn apply_window_opts(inst: &Instance, player: &ChromePlayer, opts: &WindowOpts) 
         )?;
     }
     Ok(())
+}
+
+/// Raises the player window and makes Chrome the active app, so that it gets
+/// the keyboard and the mouse cursor (hidden when idle in fullscreen).
+fn focus(inst: &Instance, player: &ChromePlayer) {
+    let _ = inst.cdp.call(
+        "Page.bringToFront",
+        json!({}),
+        Some(&player.session_id),
+        Duration::from_secs(5),
+    );
+    if let Some(pid) = browser_pid()
+        && let Err(e) = activate::activate(pid)
+    {
+        eprintln!("chrome: activating Chrome: {e:#}");
+    }
 }
 
 fn window_info(inst: &Instance, player: &ChromePlayer) -> Result<Value> {
