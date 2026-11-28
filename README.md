@@ -201,6 +201,8 @@ tvctl cast off
 
 In fullscreen, the mouse cursor hides after 10 seconds without movement.
 Moving the mouse shows it again; leaving fullscreen restores the normal cursor.
+macOS hides it only while the player's Chrome is the active app, so `open`,
+`fullscreen` and `window --fullscreen` activate it.
 
 A player that has been paused or has ended for 60 seconds turns black (the
 whole window content). Moving the mouse over the window, clicking, scrolling or
