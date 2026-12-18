@@ -176,8 +176,10 @@ tvctl cast off
 
 - The receiver runs in the tvctl server; `tvctl cast on` does not start the
   server. After a reboot or `tvctl server down` it runs again as soon as
-  `tvctl server up` starts the server. With casting on, `server up` fails (and
-  stops the server it started) when the receiver cannot start.
+  `tvctl server up` starts the server. With casting on, `server up` waits for
+  the receiver; if it cannot start, the server still runs (without casting),
+  `server up` warns and reports `cast_error`, and the receiver retries every
+  30 seconds.
 - Discovery uses DIAL (SSDP on UDP port 1900 and an HTTP port); macOS may ask
   to allow incoming connections, and iOS asks the YouTube app for local network
   access. macOS also needs Local Network access (System Settings > Privacy &

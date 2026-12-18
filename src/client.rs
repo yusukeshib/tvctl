@@ -68,27 +68,25 @@ fn exchange(stream: UnixStream, req: &Request) -> Result<Value> {
 /// `server up`: starts the server unless it is running. Only `server up` and
 /// `server down` start and stop it; other commands fail without a server.
 /// It refuses to start one that cannot use the login keychain (its Chrome would
-/// lose tvctl's logins). With casting on, it also fails when the cast receiver
-/// cannot start (and stops a server it started), since phones would not find
-/// this Mac.
+/// lose tvctl's logins). With casting on, it waits for the cast receiver; if the
+/// receiver cannot start, the server keeps running without it (it retries in
+/// the background), and the result carries `cast_error` and a warning goes to
+/// stderr, so a casting problem never takes the player down with it.
 pub fn server_up() -> Result<Value> {
-    if is_running() {
-        let mut info = send(&Request::Ping)?;
-        if let Err(e) = wait_for_cast() {
-            bail!("the server is running, but {e:#}");
-        }
-        info["already_running"] = json!(true);
-        return Ok(info);
+    let already_running = is_running();
+    if !already_running {
+        // The server inherits this process's session, so it would fail the same way.
+        crate::keychain::check()?;
+        start()?;
     }
-    // The server inherits this process's session, so it would fail the same way.
-    crate::keychain::check()?;
-    start()?;
-    if let Err(e) = wait_for_cast() {
-        let _ = server_down();
-        bail!("{e:#} (the server was stopped)");
-    }
+    let cast = wait_for_cast();
     let mut info = send(&Request::Ping)?;
-    info["already_running"] = json!(false);
+    info["already_running"] = json!(already_running);
+    if let Err(e) = cast {
+        let msg = format!("{e:#}");
+        eprintln!("warning: {msg}; the server runs without casting and keeps retrying");
+        info["cast_error"] = json!(msg);
+    }
     Ok(info)
 }
 

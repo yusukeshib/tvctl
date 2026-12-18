@@ -119,10 +119,14 @@ pub fn save(config: &Config) -> Result<()> {
 /// Ids that identify this receiver to YouTube (`cast-state.json`, written by the
 /// server). Keeping them lets phones find the same "TV" again.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Identity {
     uuid: String,
     device_id: String,
     screen_id: String,
+    /// Secret of `screen_id`. Empty in state written before YouTube required
+    /// it; such a screen id is replaced.
+    screen_id_secret: String,
 }
 
 fn identity_path(dir: &Path) -> PathBuf {
@@ -409,5 +413,25 @@ mod tests {
             (b.uuid, b.device_id, b.screen_id),
             (a.uuid, a.device_id, "s".into())
         );
+    }
+
+    #[test]
+    fn identity_without_a_secret_keeps_its_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            identity_path(dir.path()),
+            r#"{"uuid":"u","device_id":"d","screen_id":"s"}"#,
+        )
+        .unwrap();
+        let id = load_identity(dir.path());
+        assert_eq!(
+            (
+                id.uuid.as_str(),
+                id.device_id.as_str(),
+                id.screen_id.as_str()
+            ),
+            ("u", "d", "s")
+        );
+        assert!(id.screen_id_secret.is_empty());
     }
 }
