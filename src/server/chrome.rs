@@ -22,6 +22,7 @@ use crate::duck;
 use crate::layout::{self, Rect};
 use crate::plugin::{LoginMode, Plugin};
 use crate::protocol::WindowOpts;
+use crate::proxy;
 
 const DEFAULT_SIZE: (f64, f64) = (960.0, 540.0);
 
@@ -82,6 +83,8 @@ struct Instance {
     chrome: PathBuf,
     profile: PathBuf,
     player: Slot,
+    /// The proxy PAC script Chrome was started with (`proxy::pac`).
+    pac: Option<String>,
 }
 
 impl Instance {
@@ -99,6 +102,8 @@ pub struct Backend {
     /// Size and position of the window when it last reported them (not in
     /// fullscreen); a new window opens there.
     last_frame: Mutex<Option<Frame>>,
+    /// The PAC script for the current proxy settings; Chrome gets it at launch.
+    pac: Mutex<Option<String>>,
 }
 
 /// Video area size and window position.
@@ -229,6 +234,30 @@ fn profile_dir() -> PathBuf {
     auth::data_dir().join("chrome-profile")
 }
 
+/// The PAC script the running Chrome was started with, so a server that
+/// reattaches to it knows which proxies it uses.
+fn pac_record() -> PathBuf {
+    auth::data_dir().join("chrome-pac.js")
+}
+
+fn read_pac_record() -> Option<String> {
+    std::fs::read_to_string(pac_record()).ok()
+}
+
+/// Records `pac` for the Chrome being started and returns its flags.
+fn pac_args(pac: Option<&str>) -> Result<Vec<String>> {
+    match pac {
+        Some(p) => {
+            std::fs::write(pac_record(), p).context("recording the proxy PAC")?;
+            Ok(vec![proxy::pac_flag(p)])
+        }
+        None => {
+            let _ = std::fs::remove_file(pac_record());
+            Ok(Vec::new())
+        }
+    }
+}
+
 /// Pid of the Chrome running on tvctl's profile, from Chrome's `SingletonLock`
 /// (a symlink to `<hostname>-<pid>`).
 pub fn browser_pid() -> Option<i32> {
@@ -255,7 +284,56 @@ impl Backend {
             open_lock: Mutex::new(()),
             next_generation: AtomicU64::new(0),
             last_frame: Mutex::new(None),
+            pac: Mutex::new(None),
         }
+    }
+
+    /// Sets the PAC script for the proxy settings. A running Chrome keeps the
+    /// one it started with until `ensure_pac` restarts it.
+    pub fn set_pac(&self, pac: Option<String>) {
+        *self.pac.lock().unwrap() = pac;
+    }
+
+    /// Whether the running Chrome uses the current proxy settings (None when
+    /// tvctl's Chrome is not running).
+    pub fn pac_current(&self) -> Option<bool> {
+        let want = self.pac.lock().unwrap().clone();
+        let guard = self.shared.instance.lock().unwrap();
+        guard
+            .as_ref()
+            .filter(|i| !i.cdp.is_closed())
+            .map(|i| i.pac == want)
+    }
+
+    /// Makes sure Chrome runs with the current proxy settings, restarting it
+    /// if it started with others. A player window is closed for that only
+    /// with `close_player` (an `open` replaces it anyway); otherwise the
+    /// restart is refused while a player is open. Callers hold a `Busy`.
+    fn ensure_pac(&self, close_player: bool) -> Result<()> {
+        let inst = self.instance()?;
+        let want = self.pac.lock().unwrap().clone();
+        if inst.pac == want {
+            return Ok(());
+        }
+        if inst.player().is_some() && !close_player {
+            bail!(
+                "the proxy settings changed since tvctl's Chrome started; close the player \
+                 (`tvctl close`) so Chrome restarts with them"
+            );
+        }
+        let mut guard = self.shared.instance.lock().unwrap();
+        if guard.as_ref().is_some_and(|i| Arc::ptr_eq(i, &inst)) {
+            *guard = None;
+        }
+        *inst.player.lock().unwrap() = None;
+        let _ = inst
+            .cdp
+            .call("Browser.close", json!({}), None, Duration::from_secs(5));
+        // Keep the instance lock until Chrome is gone (see `quit_if_idle`).
+        wait_profile_unlocked(&inst.profile)?;
+        drop(guard);
+        self.instance()?;
+        Ok(())
     }
 
     /// Returns the running Chrome, launching (or reattaching to) it if needed.
@@ -277,30 +355,30 @@ impl Backend {
         std::fs::create_dir_all(&profile).context("creating Chrome profile directory")?;
 
         // Reuse a Chrome left running with this profile (e.g. after a server restart).
-        let cdp = match read_devtools_port(&profile).and_then(|url| Cdp::connect(&url).ok()) {
-            Some(cdp) => cdp,
+        let (cdp, pac) = match read_devtools_port(&profile).and_then(|url| Cdp::connect(&url).ok())
+        {
+            Some(cdp) => (cdp, read_pac_record()),
             None => {
                 let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-                spawn_chrome(
-                    &chrome,
-                    &profile,
-                    &[
-                        "--remote-debugging-port=0",
-                        // The debugging port sets navigator.webdriver, and YouTube
-                        // then serves empty captions (clearing it from the page is
-                        // not enough). --test-type keeps Chrome from warning about
-                        // the flag.
-                        "--disable-blink-features=AutomationControlled",
-                        "--test-type",
-                        "--no-startup-window",
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                        "--autoplay-policy=no-user-gesture-required",
-                    ],
-                )
-                .map(reap)?;
+                let pac = self.pac.lock().unwrap().clone();
+                let pac_flags = pac_args(pac.as_deref())?;
+                let mut args: Vec<&str> = pac_flags.iter().map(String::as_str).collect();
+                args.extend([
+                    "--remote-debugging-port=0",
+                    // The debugging port sets navigator.webdriver, and YouTube
+                    // then serves empty captions (clearing it from the page is
+                    // not enough). --test-type keeps Chrome from warning about
+                    // the flag.
+                    "--disable-blink-features=AutomationControlled",
+                    "--test-type",
+                    "--no-startup-window",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--autoplay-policy=no-user-gesture-required",
+                ]);
+                spawn_chrome(&chrome, &profile, &args).map(reap)?;
                 let deadline = Instant::now() + Duration::from_secs(20);
-                loop {
+                let cdp = loop {
                     if let Some(url) = read_devtools_port(&profile)
                         && let Ok(cdp) = Cdp::connect(&url)
                     {
@@ -313,7 +391,8 @@ impl Backend {
                         );
                     }
                     std::thread::sleep(Duration::from_millis(100));
-                }
+                };
+                (cdp, pac)
             }
         };
         cdp.call(
@@ -327,6 +406,7 @@ impl Backend {
             chrome,
             profile,
             player: Arc::default(),
+            pac,
         })
     }
 
@@ -449,6 +529,9 @@ impl Backend {
         action: Value,
         opts: &WindowOpts,
     ) -> Result<Value> {
+        if plugin.manifest.region.is_some() {
+            self.ensure_pac(true)?;
+        }
         let inst = self.instance()?;
         let url = action["url"].as_str().unwrap_or_default().to_string();
         let plugin = Arc::new(plugin.clone());
@@ -699,6 +782,9 @@ impl Backend {
             self.plain_login(&login_url)?;
             return self.login_status(plugin);
         }
+        if plugin.manifest.region.is_some() {
+            self.ensure_pac(false)?;
+        }
         let inst = self.instance()?;
         let events = inst.cdp.subscribe();
         let target = {
@@ -734,16 +820,17 @@ impl Backend {
         std::fs::create_dir_all(&profile)?;
         wait_profile_unlocked(&profile)?;
         let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
-        let mut child = spawn_chrome(
-            &chrome,
-            &profile,
-            &[
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--new-window",
-                url,
-            ],
-        )?;
+        // With the proxies, so regional services can be signed in to.
+        let pac = self.pac.lock().unwrap().clone();
+        let pac_flags = pac_args(pac.as_deref())?;
+        let mut args: Vec<&str> = pac_flags.iter().map(String::as_str).collect();
+        args.extend([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--new-window",
+            url,
+        ]);
+        let mut child = spawn_chrome(&chrome, &profile, &args)?;
         eprintln!("login: waiting for the user to quit Chrome");
         child.wait().context("waiting for Chrome")?;
         wait_profile_unlocked(&profile)
@@ -798,6 +885,9 @@ impl Backend {
             .file(crate::plugin::SEARCH_SCRIPT)
             .context("plugin has no search.js")?;
         let url = search.page_url(query, kind, site)?;
+        if plugin.manifest.region.is_some() {
+            self.ensure_pac(false)?;
+        }
         let inst = self.instance()?;
         // A hidden target has no UI at all; Chrome allows it only in some debugging
         // setups, so fall back to a minimized background window.

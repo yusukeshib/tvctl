@@ -6,7 +6,7 @@ mod chrome;
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -16,6 +16,7 @@ use crate::client;
 use crate::duck;
 use crate::plugin::{Plugin, Registry};
 use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
+use crate::proxy;
 
 pub use chrome::Gone;
 
@@ -24,6 +25,7 @@ struct Router {
     chrome: chrome::Backend,
     duck: duck::Duck,
     cast: cast::Cast,
+    proxy: Mutex<proxy::Config>,
 }
 
 fn host_error(e: anyhow::Error) -> HostError {
@@ -45,6 +47,7 @@ impl cast::Host for Router {
             .registry
             .for_url(url)
             .map_err(|e| HostError::Failed(err(e)))?;
+        self.require_proxy(plugin).map_err(HostError::Failed)?;
         let action = json!({
             "action": "open",
             "url": url.as_str(),
@@ -114,6 +117,7 @@ impl Router {
                 window,
             } => {
                 let (plugin, url) = self.registry.for_url(&url).map_err(err)?;
+                self.require_proxy(plugin)?;
                 let action = json!({
                     "action": "open",
                     "url": url.as_str(),
@@ -131,10 +135,11 @@ impl Router {
             Request::Close => self.chrome.close(None).map_err(err),
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
             Request::Eval { script } => self.chrome.eval(&script).map_err(err),
-            Request::AuthLogin { service, site } => self
-                .chrome
-                .login(self.auth_plugin(&service)?, site.as_deref())
-                .map_err(err),
+            Request::AuthLogin { service, site } => {
+                let plugin = self.auth_plugin(&service)?;
+                self.require_proxy(plugin)?;
+                self.chrome.login(plugin, site.as_deref()).map_err(err)
+            }
             Request::AuthStatus { service } => {
                 let plugins: Vec<&Plugin> = match service {
                     Some(s) => vec![self.auth_plugin(&s)?],
@@ -157,6 +162,11 @@ impl Router {
             Request::Cast { config } => Ok(self.cast.set_config(config)),
             Request::CastStatus => Ok(self.cast.status()),
             Request::CastCode => self.cast.tv_code(),
+            Request::Proxy { config } => {
+                self.set_proxy(config);
+                Ok(self.proxy_status())
+            }
+            Request::ProxyStatus => Ok(self.proxy_status()),
             Request::Search {
                 service,
                 query,
@@ -168,6 +178,7 @@ impl Router {
                     .registry
                     .get(&service)
                     .ok_or_else(|| format!("no plugin named {service:?}"))?;
+                self.require_proxy(plugin)?;
                 self.chrome
                     .search(plugin, &query, kind.as_deref(), site.as_deref(), limit)
                     .map_err(err)
@@ -215,6 +226,29 @@ impl Router {
         })
     }
 
+    /// Fails unless `plugin`'s region (if any) has a reachable proxy.
+    fn require_proxy(&self, plugin: &Plugin) -> Result<(), String> {
+        let config = self.proxy.lock().unwrap().clone();
+        proxy::require(plugin, &config).map_err(err)
+    }
+
+    fn set_proxy(&self, config: proxy::Config) {
+        self.chrome
+            .set_pac(proxy::pac(self.registry.plugins(), &config));
+        *self.proxy.lock().unwrap() = config;
+    }
+
+    fn proxy_status(&self) -> Value {
+        let config = self.proxy.lock().unwrap().clone();
+        let mut v = proxy::status(self.registry.plugins(), &config);
+        v["server_running"] = json!(true);
+        // false: Chrome still runs with older settings; it restarts with the
+        // current ones on the next `open` of a regional service, or its
+        // `search`/`auth login` with no player open.
+        v["chrome_uses_current"] = json!(self.chrome.pac_current());
+        v
+    }
+
     fn auth_plugin(&self, name: &str) -> Result<&Plugin, String> {
         let plugin = self
             .registry
@@ -245,7 +279,9 @@ pub fn run() -> Result<()> {
         chrome: chrome::Backend::new(),
         duck: duck::Duck::new(duck::load()),
         cast: cast::Cast::new(cast::load()),
+        proxy: Mutex::default(),
     });
+    router.set_proxy(proxy::load());
     let duck_host = router.clone();
     std::thread::spawn(move || duck::run(&duck_host.duck, &*duck_host));
     let cast_host = router.clone();

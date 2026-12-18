@@ -58,6 +58,11 @@ pub enum Request {
     CastStatus,
     /// A code for the YouTube app's "Link with TV code".
     CastCode,
+    /// Apply regional proxy settings (already saved by the client); returns the status.
+    Proxy {
+        config: crate::proxy::Config,
+    },
+    ProxyStatus,
     /// Search a service in a hidden tab (the player is not touched).
     Search {
         service: String,
@@ -263,6 +268,12 @@ mod tests {
             },
             Request::CastStatus,
             Request::CastCode,
+            Request::Proxy {
+                config: crate::proxy::Config {
+                    regions: [("jp".to_string(), "socks5://127.0.0.1:1080".to_string())].into(),
+                },
+            },
+            Request::ProxyStatus,
             Request::Window {
                 opts: WindowOpts {
                     layout: Some(Layout::TopRight),

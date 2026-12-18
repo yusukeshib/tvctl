@@ -9,6 +9,7 @@ mod keychain;
 mod layout;
 mod plugin;
 mod protocol;
+mod proxy;
 mod server;
 mod shell;
 mod timeparse;
@@ -72,7 +73,8 @@ Examples:
   tvctl window --layout left      # snap to the left half of the screen
   tvctl screenshot /tmp/now.png   # see what the window shows
   tvctl duck on --apps ChatGPT    # lower the player while ChatGPT speaks
-  tvctl auth login youtube        # one-time login (needed for Spotify, Netflix, Prime Video, Crunchyroll)";
+  tvctl auth login youtube        # one-time login (needed for Spotify, Netflix, Prime Video, Crunchyroll, TVer)
+  tvctl proxy set jp socks5://127.0.0.1:25344   # TVer plays only from Japan";
 
 #[derive(Parser)]
 #[command(version, about = ABOUT, long_about = LONG_ABOUT, after_long_help = AFTER_LONG_HELP)]
@@ -95,7 +97,8 @@ enum Cmd {
         /// Video or music URL of a supported service, e.g. a YouTube watch/youtu.be/shorts
         /// URL, an open.spotify.com track/album/playlist URL, a netflix.com
         /// /watch or /title URL, or an amazon.com / amazon.co.jp /gp/video/detail
-        /// (Prime Video) URL, or a crunchyroll.com /watch or /series URL.
+        /// (Prime Video) URL, a crunchyroll.com /watch or /series URL, or a
+        /// tver.jp /episodes or /series URL (needs a jp proxy: `tvctl proxy`).
         url: String,
         /// Start position: seconds (90), clock (1:30, 1:02:03) or units (1m30s).
         /// Overrides `t=` in the URL.
@@ -239,6 +242,12 @@ enum Cmd {
         #[command(subcommand)]
         action: CastCmd,
     },
+    /// Proxies for services that only play from one country (`region` in
+    /// `tvctl plugins`, e.g. TVer in Japan).
+    Proxy {
+        #[command(subcommand)]
+        action: ProxyCmd,
+    },
     /// List the supported services (plugins), or show one: URL domains and
     /// examples, supported commands, login, and notes on its limits and values.
     Plugins {
@@ -329,15 +338,42 @@ enum CastCmd {
 }
 
 #[derive(Subcommand)]
+enum ProxyCmd {
+    /// Use a proxy in a country for the services that need it (saved).
+    ///
+    /// Only those services' hosts go through it (a PAC script in tvctl's
+    /// Chrome); everything else connects directly. If the proxy is down they
+    /// fail instead of connecting directly. For a VPN with WireGuard configs
+    /// (e.g. Proton VPN), run wireproxy with the config and use its SOCKS5
+    /// address. tvctl's Chrome restarts with new settings the next time such a
+    /// service is used.
+    Set {
+        /// Country code, e.g. jp.
+        region: String,
+        /// socks5://host:port, http://host:port or https://host:port (no
+        /// user or password), e.g. socks5://127.0.0.1:25344.
+        url: String,
+    },
+    /// Stop using the proxy of a country.
+    Remove {
+        /// Country code, e.g. jp.
+        region: String,
+    },
+    /// Show the proxies, whether they are reachable, the services that use
+    /// them, and whether tvctl's Chrome runs with the current settings.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum AuthCmd {
     /// Open the service's login page in tvctl's Chrome profile and wait.
     ///
     /// Sign in, then quit that Chrome (Cmd+Q). Prints `{"service", "logged_in"}`
     /// (plus `sites` with each site's state for services with several sites).
     /// Needs a person at the screen. Logged in, YouTube plays in Chrome (no ads with
-    /// Premium); Spotify, Netflix, Prime Video and Crunchyroll require a login.
+    /// Premium); Spotify, Netflix, Prime Video, Crunchyroll and TVer require a login.
     Login {
-        /// Plugin name, e.g. youtube, spotify, netflix, primevideo, crunchyroll.
+        /// Plugin name, e.g. youtube, spotify, netflix, primevideo, crunchyroll, tver.
         service: String,
         /// For services with several sites (`auth.sites` in `tvctl plugins`), the
         /// site to sign in to, e.g. `jp` for primevideo on amazon.co.jp. Default:
@@ -401,6 +437,8 @@ enum Plan {
     CastSet(cast::Config),
     CastStatus,
     CastCode,
+    ProxySet(proxy::Config),
+    ProxyStatus,
     Remote(Request),
 }
 
@@ -416,6 +454,25 @@ fn plan(cmd: Cmd) -> Result<Plan> {
             });
         }
         Cmd::Plugins { name } => return Ok(Plan::Plugins(name)),
+        Cmd::Proxy { action } => {
+            return Ok(match action {
+                ProxyCmd::Set { region, url } => {
+                    proxy::check_region(&region)?;
+                    proxy::Endpoint::parse(&url)?;
+                    let mut config = proxy::load();
+                    config.regions.insert(region, url.trim().to_string());
+                    Plan::ProxySet(config)
+                }
+                ProxyCmd::Remove { region } => {
+                    let mut config = proxy::load();
+                    if config.regions.remove(&region).is_none() {
+                        return Err(anyhow!("no proxy is set for {region:?}"));
+                    }
+                    Plan::ProxySet(config)
+                }
+                ProxyCmd::Status => Plan::ProxyStatus,
+            });
+        }
         Cmd::Cast { action } => {
             return Ok(match action {
                 CastCmd::On { name } => {
@@ -595,6 +652,8 @@ fn run(cmd: Cmd) -> Result<Value> {
         Plan::CastSet(config) => client::cast_set(config),
         Plan::CastStatus => client::cast_status(),
         Plan::CastCode => client::cast_code(),
+        Plan::ProxySet(config) => client::proxy_set(config),
+        Plan::ProxyStatus => client::proxy_status(),
         Plan::Plugins(name) => {
             let registry = plugin::Registry::load()?;
             match name {

@@ -63,7 +63,7 @@ Quote URLs (`'...'`): `?` and `&` break in shells such as zsh.
 
 | Goal | Command |
 |---|---|
-| Find a URL | `tvctl search youtube <query>`, `tvctl search spotify <query> --kind track`, `tvctl search netflix <query>`, `tvctl search primevideo <query> --site jp`, `tvctl search crunchyroll <query>` (results with `url`s; kinds and sites: `tvctl plugins`) |
+| Find a URL | `tvctl search youtube <query>`, `tvctl search spotify <query> --kind track`, `tvctl search netflix <query>`, `tvctl search primevideo <query> --site jp`, `tvctl search crunchyroll <query>`, `tvctl search tver <query>` (results with `url`s; kinds and sites: `tvctl plugins`) |
 | Play / pause / toggle | `tvctl play`, `tvctl pause`, `tvctl toggle` |
 | Next / previous item | `tvctl next`, `tvctl prev` |
 | Seek | `tvctl seek 1:30` (absolute), `tvctl seek +30` / `-10` (relative) |
@@ -72,6 +72,7 @@ Quote URLs (`'...'`): `?` and `&` break in shells such as zsh.
 | Audio track | `tvctl audio list`, `tvctl audio ja` |
 | Volume | `tvctl volume 40`, `tvctl mute`, `tvctl unmute` |
 | Let phones cast YouTube to this Mac | `tvctl cast on` (shows up as `tvctl (<computer name>)` in the YouTube app's Cast menu; `--name` to change), `tvctl cast status`, `tvctl cast code` (for "Link with TV code"), `tvctl cast off` |
+| Use a service that only plays from one country (`region` in `tvctl plugins`, e.g. TVer: Japan) | `tvctl proxy status`; if its region has no reachable proxy, ask the user for one, then `tvctl proxy set jp socks5://127.0.0.1:25344` |
 | Lower the player while other audio plays | `tvctl duck on` (all other apps) or `tvctl duck on --apps ChatGPT --level 20`; `tvctl duck off`, `tvctl duck status`, `tvctl duck apps` (what plays now) |
 | Speed | `tvctl speed 1.5` |
 | Quality | `tvctl quality <value>` (values: `available_qualities` in status) |

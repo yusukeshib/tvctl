@@ -217,6 +217,31 @@ pub fn cast_code() -> Result<Value> {
     send(&Request::CastCode)
 }
 
+/// `proxy set/remove`: saves the settings and applies them to a running server.
+pub fn proxy_set(config: crate::proxy::Config) -> Result<Value> {
+    crate::proxy::save(&config)?;
+    if is_running() {
+        send(&Request::Proxy { config })
+    } else {
+        proxy_offline_status(&config)
+    }
+}
+
+pub fn proxy_status() -> Result<Value> {
+    if is_running() {
+        send(&Request::ProxyStatus)
+    } else {
+        proxy_offline_status(&crate::proxy::load())
+    }
+}
+
+fn proxy_offline_status(config: &crate::proxy::Config) -> Result<Value> {
+    let registry = crate::plugin::Registry::load()?;
+    let mut v = crate::proxy::status(registry.plugins(), config);
+    v["server_running"] = json!(false);
+    Ok(v)
+}
+
 pub fn server_status() -> Result<Value> {
     if is_running() {
         let mut info = send(&Request::Ping)?;
