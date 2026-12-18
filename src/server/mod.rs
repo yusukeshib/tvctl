@@ -26,6 +26,16 @@ struct Router {
     duck: duck::Duck,
     cast: cast::Cast,
     proxy: Mutex<proxy::Config>,
+    /// WireGuard tunnels of the regions that use them.
+    tunnels: Mutex<std::collections::BTreeMap<String, Tunnel>>,
+}
+
+/// A region's WireGuard tunnel, or why it is not running.
+struct Tunnel {
+    /// The config it runs with (from the keychain) and its port.
+    conf: String,
+    port: u16,
+    state: Result<crate::wireguard::Tunnel, String>,
 }
 
 fn host_error(e: anyhow::Error) -> HostError {
@@ -226,22 +236,104 @@ impl Router {
         })
     }
 
-    /// Fails unless `plugin`'s region (if any) has a reachable proxy.
+    /// Fails unless `plugin`'s region (if any) has a reachable proxy (for a
+    /// WireGuard region, a running tunnel without errors).
     fn require_proxy(&self, plugin: &Plugin) -> Result<(), String> {
         let config = self.proxy.lock().unwrap().clone();
+        if let Some(region) = plugin.manifest.region.as_deref()
+            && config
+                .regions
+                .get(region)
+                .and_then(|p| p.wireguard())
+                .is_some()
+        {
+            // Retries a tunnel that could not start (e.g. offline then).
+            self.sync_tunnels(&config);
+            let tunnels = self.tunnels.lock().unwrap();
+            match tunnels.get(region).map(|t| &t.state) {
+                Some(Ok(t)) => {
+                    if let Some(e) = t.status()["error"].as_str() {
+                        return Err(format!("the {region} WireGuard tunnel: {e}"));
+                    }
+                }
+                Some(Err(e)) => return Err(format!("the {region} WireGuard tunnel: {e}")),
+                None => return Err(format!("the {region} WireGuard tunnel is not running")),
+            }
+        }
         proxy::require(plugin, &config).map_err(err)
     }
 
     fn set_proxy(&self, config: proxy::Config) {
+        self.sync_tunnels(&config);
         self.chrome
             .set_pac(proxy::pac(self.registry.plugins(), &config));
         *self.proxy.lock().unwrap() = config;
+    }
+
+    /// Runs a tunnel for each WireGuard region of `config` with its config
+    /// from the keychain, restarting those whose config or port changed and
+    /// retrying those that could not start; stops the rest.
+    fn sync_tunnels(&self, config: &proxy::Config) {
+        let mut tunnels = self.tunnels.lock().unwrap();
+        let wanted: std::collections::BTreeMap<&String, u16> = config
+            .regions
+            .iter()
+            .filter_map(|(r, p)| Some((r, p.wireguard()?.port)))
+            .collect();
+        tunnels.retain(|r, _| wanted.contains_key(r));
+        for (region, port) in wanted {
+            let conf = match crate::keychain::secret(&proxy::secret_name(region)) {
+                Ok(Some(c)) => Ok(c),
+                Ok(None) => Err(format!(
+                    "its config is not in the keychain; run `tvctl proxy import {region} <file>` \
+                     again"
+                )),
+                Err(e) => Err(format!("{e:#}")),
+            };
+            let current = tunnels.get(region).is_some_and(|t| {
+                t.state.is_ok() && t.port == port && conf.as_ref().is_ok_and(|c| *c == t.conf)
+            });
+            if current {
+                continue;
+            }
+            // Stop the old tunnel first: the new one takes its port.
+            tunnels.remove(region);
+            let listen = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let state = conf.clone().and_then(|c| {
+                crate::wireguard::Conf::parse(&c)
+                    .and_then(|c| crate::wireguard::Tunnel::start(c, listen))
+                    .map_err(|e| format!("{e:#}"))
+            });
+            if let Err(e) = &state {
+                eprintln!("the {region} WireGuard tunnel did not start: {e}");
+            }
+            tunnels.insert(
+                region.clone(),
+                Tunnel {
+                    conf: conf.unwrap_or_default(),
+                    port,
+                    state,
+                },
+            );
+        }
     }
 
     fn proxy_status(&self) -> Value {
         let config = self.proxy.lock().unwrap().clone();
         let mut v = proxy::status(self.registry.plugins(), &config);
         v["server_running"] = json!(true);
+        for (region, t) in self.tunnels.lock().unwrap().iter() {
+            let r = &mut v["regions"][region];
+            let tunnel = match &t.state {
+                Ok(t) => t.status(),
+                Err(e) => json!({ "error": e }),
+            };
+            if let Some(e) = tunnel["error"].as_str() {
+                r["reachable"] = json!(false);
+                r["error"] = json!(e);
+            }
+            r["tunnel"] = tunnel;
+        }
         // false: Chrome still runs with older settings; it restarts with the
         // current ones on the next `open` of a regional service, or its
         // `search`/`auth login` with no player open.
@@ -280,6 +372,7 @@ pub fn run() -> Result<()> {
         duck: duck::Duck::new(duck::load()),
         cast: cast::Cast::new(cast::load()),
         proxy: Mutex::default(),
+        tunnels: Mutex::default(),
     });
     router.set_proxy(proxy::load());
     let duck_host = router.clone();

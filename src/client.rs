@@ -218,13 +218,51 @@ pub fn cast_code() -> Result<Value> {
 }
 
 /// `proxy set/remove`: saves the settings and applies them to a running server.
+/// WireGuard configs of regions that no longer use them leave the keychain.
 pub fn proxy_set(config: crate::proxy::Config) -> Result<Value> {
+    let old = crate::proxy::load();
     crate::proxy::save(&config)?;
+    for (region, p) in &old.regions {
+        if p.wireguard().is_some()
+            && config
+                .regions
+                .get(region)
+                .and_then(|p| p.wireguard())
+                .is_none()
+        {
+            crate::keychain::delete_secret(&crate::proxy::secret_name(region))?;
+        }
+    }
     if is_running() {
         send(&Request::Proxy { config })
     } else {
         proxy_offline_status(&config)
     }
+}
+
+/// `proxy import`: checks the WireGuard config, keeps it in the keychain and
+/// makes it the region's proxy, on the region's previous port if it had one.
+pub fn proxy_import(region: &str, file: &std::path::Path) -> Result<Value> {
+    use crate::proxy::{Proxy, WireGuard};
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    crate::wireguard::Conf::parse(&text)
+        .with_context(|| format!("{} is not a usable WireGuard config", file.display()))?;
+    let mut config = crate::proxy::load();
+    let port = match config.regions.get(region).and_then(Proxy::wireguard) {
+        Some(w) => w.port,
+        None => std::net::TcpListener::bind("127.0.0.1:0")?
+            .local_addr()?
+            .port(),
+    };
+    crate::keychain::set_secret(&crate::proxy::secret_name(region), &text)?;
+    config.regions.insert(
+        region.to_string(),
+        Proxy::WireGuard {
+            wireguard: WireGuard { port },
+        },
+    );
+    proxy_set(config)
 }
 
 pub fn proxy_status() -> Result<Value> {
@@ -239,6 +277,13 @@ fn proxy_offline_status(config: &crate::proxy::Config) -> Result<Value> {
     let registry = crate::plugin::Registry::load()?;
     let mut v = crate::proxy::status(registry.plugins(), config);
     v["server_running"] = json!(false);
+    for (region, p) in &config.regions {
+        if p.wireguard().is_some() {
+            let r = &mut v["regions"][region];
+            r["reachable"] = json!(false);
+            r["error"] = json!("the WireGuard tunnel runs in the tvctl server: `tvctl server up`");
+        }
+    }
     Ok(v)
 }
 

@@ -2,6 +2,11 @@
 //! `region`) reach their hosts through a proxy in that country, set per region
 //! with `tvctl proxy set`. tvctl's Chrome gets a PAC script that sends only those
 //! hosts to the proxy; everything else connects directly.
+//!
+//! A region's proxy is either a URL or a WireGuard config imported with
+//! `tvctl proxy import`: then the tvctl server runs the tunnel and serves its
+//! SOCKS5 proxy on a local port, and the config (with its private key) stays in
+//! the login keychain.
 
 use std::collections::BTreeMap;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -15,16 +20,56 @@ use serde_json::{Value, json};
 use crate::auth;
 use crate::plugin::Plugin;
 
-/// Saved proxies (`proxy.json` in the data dir): region → proxy URL.
+/// Saved proxies (`proxy.json` in the data dir): region → proxy.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Config {
-    pub regions: BTreeMap<String, String>,
+    pub regions: BTreeMap<String, Proxy>,
+}
+
+/// One region's proxy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Proxy {
+    /// A proxy URL (`tvctl proxy set`).
+    Url(String),
+    /// A WireGuard tunnel run by the server (`tvctl proxy import`).
+    WireGuard { wireguard: WireGuard },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireGuard {
+    /// The local port of the tunnel's SOCKS5 proxy, fixed at import so
+    /// Chrome's proxy settings stay the same across server restarts.
+    pub port: u16,
+}
+
+impl Proxy {
+    /// The URL Chrome uses.
+    pub fn url(&self) -> String {
+        match self {
+            Proxy::Url(u) => u.clone(),
+            Proxy::WireGuard { wireguard } => format!("socks5://127.0.0.1:{}", wireguard.port),
+        }
+    }
+
+    pub fn wireguard(&self) -> Option<&WireGuard> {
+        match self {
+            Proxy::WireGuard { wireguard } => Some(wireguard),
+            Proxy::Url(_) => None,
+        }
+    }
+}
+
+/// The keychain secret holding `region`'s WireGuard config.
+pub fn secret_name(region: &str) -> String {
+    format!("wireguard-{region}")
 }
 
 impl Config {
-    pub fn get(&self, region: &str) -> Option<&str> {
-        self.regions.get(region).map(String::as_str)
+    /// `region`'s proxy URL.
+    pub fn get(&self, region: &str) -> Option<String> {
+        self.regions.get(region).map(Proxy::url)
     }
 }
 
@@ -142,7 +187,7 @@ pub fn pac<'a>(plugins: impl IntoIterator<Item = &'a Plugin>, config: &Config) -
         let Some(region) = p.manifest.region.as_deref() else {
             continue;
         };
-        let Some(endpoint) = config.get(region).and_then(|u| Endpoint::parse(u).ok()) else {
+        let Some(endpoint) = config.get(region).and_then(|u| Endpoint::parse(&u).ok()) else {
             continue;
         };
         for d in p.proxy_domains() {
@@ -181,13 +226,14 @@ pub fn require(plugin: &Plugin, config: &Config) -> Result<()> {
     };
     let Some(url) = config.get(region) else {
         bail!(
-            "{} only plays from {} and needs a proxy there: run `tvctl proxy set {region} <url>` \
-             (e.g. socks5://127.0.0.1:25344 from wireproxy with a VPN's WireGuard config)",
+            "{} only plays from {} and needs a proxy there: run `tvctl proxy import {region} \
+             <wireguard.conf>` with a VPN's WireGuard config for a server there, or \
+             `tvctl proxy set {region} <url>`",
             plugin.name(),
             region.to_ascii_uppercase()
         );
     };
-    Endpoint::parse(url)?
+    Endpoint::parse(&url)?
         .check_reachable()
         .with_context(|| format!("the {region} proxy {url} is not reachable (is it running?)"))
 }
@@ -209,16 +255,24 @@ pub fn status<'a>(plugins: impl IntoIterator<Item = &'a Plugin> + Clone, config:
         config.regions.keys().chain(wanted.keys()).collect();
     for region in names {
         let url = config.get(region);
-        let reachable = url.map(
-            |u| match Endpoint::parse(u).and_then(|e| e.check_reachable()) {
-                Ok(()) => json!(true),
-                Err(e) => json!(format!("{e:#}")),
-            },
-        );
+        let reachable =
+            url.as_ref().map(
+                |u| match Endpoint::parse(u).and_then(|e| e.check_reachable()) {
+                    Ok(()) => json!(true),
+                    Err(e) => json!(format!("{e:#}")),
+                },
+            );
         let mut v = json!({
             "proxy": url,
             "plugins": wanted.get(region).cloned().unwrap_or_default(),
         });
+        if let Some(p) = config.regions.get(region) {
+            v["type"] = json!(if p.wireguard().is_some() {
+                "wireguard"
+            } else {
+                "url"
+            });
+        }
         match reachable {
             Some(Value::Bool(true)) => v["reachable"] = json!(true),
             Some(err) => {
@@ -261,9 +315,33 @@ mod tests {
         Config {
             regions: pairs
                 .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .map(|(k, v)| (k.to_string(), Proxy::Url(v.to_string())))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn wireguard_entries() {
+        let mut c = config(&[("us", "http://h:1")]);
+        c.regions.insert(
+            "jp".into(),
+            Proxy::WireGuard {
+                wireguard: WireGuard { port: 40123 },
+            },
+        );
+        let raw = serde_json::to_string(&c).unwrap();
+        assert_eq!(
+            raw,
+            r#"{"jp":{"wireguard":{"port":40123}},"us":"http://h:1"}"#
+        );
+        assert_eq!(serde_json::from_str::<Config>(&raw).unwrap(), c);
+        assert_eq!(c.get("jp").unwrap(), "socks5://127.0.0.1:40123");
+        let s = pac(&[tver()], &c).unwrap();
+        assert!(s.contains("SOCKS5 127.0.0.1:40123"), "{s}");
+        let st = status(&[tver()], &c);
+        assert_eq!(st["regions"]["jp"]["type"], "wireguard");
+        assert_eq!(st["regions"]["us"]["type"], "url");
+        assert_eq!(secret_name("jp"), "wireguard-jp");
     }
 
     #[test]

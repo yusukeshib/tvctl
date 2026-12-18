@@ -104,7 +104,7 @@ tvctl duck on                        # lower the player to 10% while other audio
 tvctl duck on --apps ChatGPT --level 20   # only while ChatGPT plays, to 20%
 tvctl duck status / tvctl duck apps / tvctl duck off
 
-tvctl proxy set jp socks5://127.0.0.1:25344   # TVer's hosts go through a proxy in Japan
+tvctl proxy import jp proton-jp.conf   # TVer's hosts go through a VPN server in Japan
 tvctl proxy status / tvctl proxy remove jp
 ```
 
@@ -136,34 +136,40 @@ examples; `tvctl <command> --help` describes each argument.
 ## Regional proxies
 
 Some services only play from one country (`region` in `tvctl plugins`; TVer
-needs Japan). `tvctl proxy set <region> <url>` saves a proxy in that country
-(`proxy.json` in the data directory); tvctl's Chrome then gets a PAC script
-that sends only those services' hosts (the plugin's `proxy_domains`) to it.
-Everything else, including other services, connects directly. The proxied
-hosts have no direct fallback: while the proxy is down, they fail instead of
-connecting from your real location.
+needs Japan). Give tvctl a way out in that country once, with either:
+
+- `tvctl proxy import <region> <file>`: a VPN's WireGuard config for a server
+  in that country (for example Proton VPN: Downloads > WireGuard
+  configuration). The tvctl server runs the WireGuard tunnel itself (no VPN
+  app, no root, no change to the Mac's network) and serves a SOCKS5 proxy on a
+  local port that is chosen at import and kept. The config, with its private
+  key, is kept in the login keychain (item `tvctl`, account
+  `wireguard-<region>`); the file can be deleted afterwards. Host names are
+  resolved by the VPN's DNS server inside the tunnel. `proxy status` shows the
+  tunnel (`handshake`, byte counts, `error`).
+- `tvctl proxy set <region> <url>`: any proxy in that country.
+
+The setting is saved (`proxy.json` in the data directory); tvctl's Chrome
+then gets a PAC script that sends only those services' hosts (the plugin's
+`proxy_domains`) to the proxy. Everything else, including other services,
+connects directly. The proxied hosts have no direct fallback: while the proxy
+is down, they fail instead of connecting from your real location.
 
 - URLs: `socks5://host:port` (DNS is resolved by the proxy), `http://host:port`
   or `https://host:port`, without a user or password (Chrome cannot send them
   from a PAC script).
 - `open`, `search` and `auth login` of such a service fail at once when its
-  region has no proxy or the proxy does not accept connections.
-- Chrome reads proxy settings when it starts. After `proxy set` or `remove`,
+  region has no proxy, the proxy does not accept connections, or its tunnel
+  has no WireGuard handshake.
+- Chrome reads proxy settings when it starts. After `proxy set`, `import` or `remove`,
   `proxy status` shows `chrome_uses_current: false` until it restarts: the next
   `open` of a regional service restarts it (closing the player), and `search`
   or `auth login` of one restart it when no player is open.
-- A VPN with WireGuard configurations (for example Proton VPN) becomes a local
-  SOCKS5 proxy with [wireproxy](https://github.com/whyvl/wireproxy), without
-  routing the rest of the Mac through the VPN:
-
-  ```sh
-  # wireproxy.conf
-  WGConfig = /path/to/proton-jp.conf   # a Japanese server's WireGuard config
-  [Socks5]
-  BindAddress = 127.0.0.1:25344
-  ```
-
-  Run `wireproxy -c wireproxy.conf`, then `tvctl proxy set jp socks5://127.0.0.1:25344`.
+- `proxy set` or `remove` of a region that used `import` deletes its config
+  from the keychain.
+- The built-in tunnel handles TCP over IPv4 (what Chrome sends through a SOCKS5
+  proxy); video streams fine through it, though it is somewhat slower than a
+  full VPN client.
 
 ## Ducking
 
@@ -371,7 +377,7 @@ Each service is a directory `plugins/<name>/`:
     and the service counts as logged in when any site is.
   - optional `region`: the service only plays from this country (a
     lowercase country code such as `jp`), so it needs that region's proxy
-    (`tvctl proxy set`), and `proxy_domains`: the hosts (with subdomains)
+    (`tvctl proxy import` or `set`), and `proxy_domains`: the hosts (with subdomains)
     that go through it, such as the site, its APIs and its video CDN
     (default: `domains`).
 - `chrome.js`: the adapter. It is loaded into every document of the player
