@@ -31,6 +31,8 @@ pub(super) enum Event {
     Messages(u64, Vec<Message>),
     PollEnded(u64, String),
     Paired,
+    /// A sender stopped the app through DIAL (Chrome's "Stop casting").
+    DialStop,
     /// `next`/`prev` from the command line on the cast video: play the queue
     /// entry this far away and reply with the player's response.
     Step(isize, Sender<Result<Value, String>>),
@@ -123,6 +125,7 @@ pub fn run(
     let (tx, rx) = mpsc::channel::<Event>();
     let device = {
         let lounge = lounge.clone();
+        let stop_tx = std::sync::Mutex::new(tx.clone());
         let tx = std::sync::Mutex::new(tx.clone());
         Arc::new(Device {
             uuid: id.uuid.clone(),
@@ -142,6 +145,9 @@ pub fn run(
                 lounge.register_pairing_code(code)?;
                 let _ = tx.lock().unwrap().send(Event::Paired);
                 Ok(())
+            }),
+            stop: Box::new(move || {
+                let _ = stop_tx.lock().unwrap().send(Event::DialStop);
             }),
         })
     };
@@ -201,6 +207,10 @@ pub fn run(
                 retry = Some((Instant::now(), Duration::from_secs(2)));
             }
             Ok(Event::Paired) => eprintln!("cast: a sender paired through DIAL"),
+            Ok(Event::DialStop) => {
+                eprintln!("cast: stop: a sender stopped the app through DIAL");
+                player.end_session();
+            }
             Ok(Event::Step(step, reply)) => {
                 let result = player.step(step);
                 // Publish the new ownership first, so a following CLI `next` or
@@ -230,13 +240,20 @@ struct Video {
     index: Option<usize>,
 }
 
+/// The captions the app chose for the current video (`setSubtitlesTrack`).
+#[derive(Debug, Clone, PartialEq)]
+struct Captions {
+    language_code: String,
+    /// The app's track fields as it sent them (without `videoId`), echoed back
+    /// so the app recognizes its own track: the iOS app sends `trackName` and
+    /// `vss_id`, the web app `kind`, `languageName` and `sourceLanguageCode`.
+    track: serde_json::Map<String, Value>,
+}
+
 #[derive(Debug, Clone)]
 struct Remote {
     id: String,
     name: String,
-    /// Whether the app's "Disconnect" stops the screen when it is the last
-    /// sender (capability `dsdtr`, sent by the YouTube phone apps).
-    disconnect_stops: bool,
 }
 
 /// `disconnectBehavior` of a sender that left to play the video on itself (e.g.
@@ -263,6 +280,9 @@ struct Controller<'a> {
     measured: Instant,
     rate: f64,
     volume: (u8, bool),
+    /// Captions the app turned on for the current video. Each new video starts
+    /// without: the app sends its choice again (the web app turns them off).
+    captions: Option<Captions>,
     cpn: String,
 }
 
@@ -286,6 +306,7 @@ impl<'a> Controller<'a> {
             measured: Instant::now(),
             rate: 1.0,
             volume: (100, false),
+            captions: None,
             cpn: super::lounge::random_uuid().replace('-', "")[..16].to_string(),
         }
     }
@@ -381,6 +402,53 @@ impl<'a> Controller<'a> {
         )
     }
 
+    fn captions_message(&self) -> Message {
+        let mut p = self
+            .captions
+            .as_ref()
+            .map(|c| c.track.clone())
+            .unwrap_or_default();
+        if let Some(v) = &self.current {
+            p.insert("videoId".into(), json!(v.id));
+        }
+        Message::new("onSubtitlesTrackChanged", Value::Object(p))
+    }
+
+    /// Shows `captions` (None: off) in the player; false if it could not.
+    fn apply_captions(&mut self) -> bool {
+        let lang = match &self.captions {
+            Some(c) => c.language_code.clone(),
+            None => "off".into(),
+        };
+        self.command(PlayerAction::Subtitles { lang })
+    }
+
+    /// `setSubtitlesTrack`: an empty `languageCode` turns captions off.
+    fn set_captions(&mut self, m: &Message) {
+        let video = m.field("videoId").filter(|s| !s.is_empty());
+        if video.is_some() && video.as_deref() != self.current.as_ref().map(|v| v.id.as_str()) {
+            // Meant for another video; tell the app what this one shows.
+            self.send(vec![self.captions_message()]);
+            return;
+        }
+        self.captions = m
+            .field("languageCode")
+            .filter(|s| !s.is_empty())
+            .map(|language_code| {
+                let mut track = m.payload.as_object().cloned().unwrap_or_default();
+                track.remove("videoId");
+                Captions {
+                    language_code,
+                    track,
+                }
+            });
+        if !self.apply_captions() && self.captions.is_some() {
+            eprintln!("cast: captions unavailable for this video");
+            self.captions = None;
+        }
+        self.send(vec![self.captions_message()]);
+    }
+
     fn autoplay_unsupported() -> Message {
         Message::new(
             "onAutoplayModeChanged",
@@ -450,6 +518,8 @@ impl<'a> Controller<'a> {
                 self.send(vec![self.volume_message()]);
             }
             "getVolume" => self.send(vec![self.volume_message()]),
+            "setSubtitlesTrack" => self.set_captions(m),
+            "getSubtitlesTrack" => self.send(vec![self.captions_message()]),
             "next" => {
                 if let Some(v) = self.neighbor(1) {
                     let _ = self.play(v, 0.0);
@@ -486,9 +556,6 @@ impl<'a> Controller<'a> {
                         .or_else(|| d["clientName"].as_str())
                         .unwrap_or("sender")
                         .to_string(),
-                    disconnect_stops: d["capabilities"]
-                        .as_str()
-                        .is_some_and(|c| c.split(',').any(|c| c == "dsdtr")),
                 })
             })
             .collect();
@@ -514,11 +581,13 @@ impl<'a> Controller<'a> {
                 behavior.trim_start_matches("MDX_SESSION_DISCONNECT_BEHAVIOR_")
             );
         }
-        // As YouTube's TV app does: the last sender's "Disconnect" stops the
-        // screen, but leaving to play on the phone (or a disconnect the screen
-        // asked for) does not, nor does an implicit disconnect (no `ui`).
+        // The last sender's "Disconnect" (`ui`) stops the screen, but leaving to
+        // play on the phone (or a disconnect the screen asked for) does not, nor
+        // does an implicit disconnect (no `ui`: a closed tab, a timeout). The
+        // web app, which lacks the phone apps' `dsdtr` capability, sends the
+        // same `ui` disconnect for its "Stop casting".
         let ui = event["ui"].as_str() == Some("true") || event["ui"] == true;
-        let stops = disconnected.as_ref().is_some_and(|d| d.disconnect_stops)
+        let stops = disconnected.is_some()
             && ui
             && behavior != PLAY_ON_PHONE
             && behavior != SCREEN_INITIATED
@@ -526,10 +595,7 @@ impl<'a> Controller<'a> {
         self.senders = now;
         if stops {
             eprintln!("cast: stop: the last sender disconnected from the app");
-            self.stop(true);
-            self.list_id = None;
-            self.video_ids.clear();
-            self.current = None;
+            self.end_session();
             return;
         }
         let mut out = vec![self.nav(), Self::autoplay_unsupported()];
@@ -537,8 +603,24 @@ impl<'a> Controller<'a> {
             out.push(self.now_playing());
             out.push(self.on_state_change());
             out.push(self.volume_message());
+            out.push(self.captions_message());
         }
         self.send(out);
+    }
+
+    /// Ends the cast the senders left: closes its window, forgets the queue and
+    /// goes idle as after a start, without telling the senders (as
+    /// yt-cast-receiver resets its player). Reporting the video as stopped
+    /// (state 4) made the web app, casting again from the same page, wait for
+    /// its play button instead of sending the video.
+    fn end_session(&mut self) {
+        self.close_player();
+        self.position = 0.0;
+        self.list_id = None;
+        self.video_ids.clear();
+        self.current = None;
+        self.status = IDLE;
+        self.duration = 0.0;
     }
 
     fn playlist(&mut self, m: &Message) {
@@ -690,6 +772,8 @@ impl<'a> Controller<'a> {
         let fullscreen = starts_cast(self.player);
         self.player = None;
         self.current = Some(video.clone());
+        // The new page shows no captions until the app asks for them.
+        self.captions = None;
         self.status = LOADING;
         self.position = start;
         self.duration = 0.0;
@@ -721,7 +805,12 @@ impl<'a> Controller<'a> {
                 Err(format!("opening {url}: {e}"))
             }
         };
-        self.send(vec![self.on_state_change(), self.now_playing(), self.nav()]);
+        self.send(vec![
+            self.on_state_change(),
+            self.now_playing(),
+            self.nav(),
+            self.captions_message(),
+        ]);
         result
     }
 
@@ -993,7 +1082,7 @@ mod tests {
         c.handle(vec![msg("loungeStatus", gone)]);
         assert!(c.senders.is_empty());
         assert!(c.player.is_none());
-        assert_eq!(c.status, STOPPED);
+        assert_eq!(c.status, IDLE);
         assert_eq!(host.calls().last().unwrap(), "close 2");
     }
 
@@ -1009,7 +1098,6 @@ mod tests {
             let host = FakeHost::default();
             let mut c = controller(&host);
             c.handle(vec![msg("loungeStatus", phone_connects())]);
-            assert!(c.senders[0].disconnect_stops);
             c.handle(vec![msg(
                 "setPlaylist",
                 json!({"listId": "RQ1", "videoId": "a", "currentIndex": "0", "videoIds": "a"}),
@@ -1029,18 +1117,30 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_without_dsdtr_keeps_playing() {
+    fn web_app_disconnect_stops_but_an_implicit_one_does_not() {
+        let browser = json!({"devices": r#"[{"type":"REMOTE_CONTROL","id":"w1","name":"Desktop","capabilities":"que,mus"}]"#,
+                             "connectionEventDetails": r#"{"deviceId":"w1"}"#});
+        // A closed tab or a timeout: no `ui`.
         let host = FakeHost::default();
         let mut c = controller(&host);
-        let browser = json!({"devices": r#"[{"type":"REMOTE_CONTROL","id":"w1","name":"Chrome","capabilities":"que,mus"}]"#,
-                             "connectionEventDetails": r#"{"deviceId":"w1"}"#});
+        c.handle(vec![msg("loungeStatus", browser.clone())]);
+        c.play(video("x"), 0.0).unwrap();
+        let gone = json!({"devices": "[]", "connectionEventDetails": r#"{"deviceId":"w1"}"#});
+        c.handle(vec![msg("loungeStatus", gone)]);
+        assert_eq!(c.player, Some(1));
+        assert_eq!(c.status, PLAYING);
+        // "Stop casting".
+        let host = FakeHost::default();
+        let mut c = controller(&host);
         c.handle(vec![msg("loungeStatus", browser)]);
         c.play(video("x"), 0.0).unwrap();
         let gone =
             json!({"devices": "[]", "connectionEventDetails": r#"{"deviceId":"w1","ui":"true"}"#});
         c.handle(vec![msg("loungeStatus", gone)]);
-        assert_eq!(c.player, Some(1));
-        assert_eq!(c.status, PLAYING);
+        assert!(c.player.is_none());
+        // Idle again, so the web app casts again when it reconnects.
+        assert_eq!(c.status, IDLE);
+        assert_eq!(c.on_state_change().payload["state"], IDLE);
     }
 
     #[test]
@@ -1150,5 +1250,60 @@ mod tests {
         let v = c.step(1).unwrap();
         assert_eq!(v["player"]["volume"], 30);
         assert_eq!(v["player"]["muted"], true);
+    }
+
+    /// As the iOS app sends it.
+    fn set_captions(video: &str, lang: &str) -> Message {
+        msg(
+            "setSubtitlesTrack",
+            json!({"format": "1", "languageCode": lang, "style": "{}",
+                   "trackName": "English (United States)", "videoId": video, "vss_id": ".en-US"}),
+        )
+    }
+
+    #[test]
+    fn app_turns_captions_on_and_off_per_video() {
+        let host = FakeHost::default();
+        let mut c = controller(&host);
+        c.handle(vec![msg(
+            "setPlaylist",
+            json!({"listId": "RQ1", "videoId": "a", "currentIndex": "0", "videoIds": "a,b"}),
+        )]);
+        c.handle(vec![set_captions("a", "en-US")]);
+        let subs = |lang: &str| format!(r#"1 {{"action":"subtitles","lang":"{lang}"}}"#);
+        assert_eq!(host.calls().last().unwrap(), &subs("en-US"));
+        let m = c.captions_message();
+        assert_eq!(m.payload["videoId"], "a");
+        assert_eq!(m.payload["languageCode"], "en-US");
+        assert_eq!(m.payload["vss_id"], ".en-US");
+        assert_eq!(m.payload["trackName"], "English (United States)");
+
+        // A request for another video changes nothing.
+        c.handle(vec![set_captions("z", "")]);
+        assert!(c.captions.is_some());
+
+        // The next video starts without; the app sends its choice again.
+        c.step(1).unwrap();
+        assert!(c.captions.is_none());
+        assert!(!host.calls().last().unwrap().contains("subtitles"));
+        assert_eq!(c.captions_message().payload, json!({"videoId": "b"}));
+
+        // The web app's fields are echoed as sent.
+        let web = json!({"kind": "asr", "languageCode": "ja", "languageName": "Japanese (auto-generated)",
+                         "sourceLanguageCode": "en", "videoId": "b"});
+        c.handle(vec![msg("setSubtitlesTrack", web.clone())]);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &subs("ja").replacen('1', "2", 1)
+        );
+        assert_eq!(c.captions_message().payload, web);
+
+        c.handle(vec![set_captions("b", "")]);
+        assert_eq!(
+            host.calls().last().unwrap(),
+            &subs("off").replacen('1', "2", 1)
+        );
+        assert!(c.captions.is_none());
+        assert_eq!(c.captions_message().payload, json!({"videoId": "b"}));
     }
 }

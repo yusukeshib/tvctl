@@ -182,7 +182,9 @@ window.__tvctl = (() => {
     p.loadModule("captions");
     let tracks = [];
     await waitFor(() => {
-      tracks = p.getOption("captions", "tracklist") || [];
+      // Without includeAsr the list leaves out auto-generated tracks, so a video
+      // with only those looked like it had no subtitles.
+      tracks = p.getOption("captions", "tracklist", { includeAsr: true }) || [];
       return tracks.length > 0;
     }, 5000);
     return tracks;

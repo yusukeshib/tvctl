@@ -157,12 +157,13 @@ the player is open; `tvctl duck off` turns it off.
 the same network list it (as `tvctl (<computer name>)`, or `--name`) in the YouTube app's Cast
 menu. A cast video plays in the player window (replacing what it shows, and
 logged in, Premium plays without ads); play, pause, seek, volume and the queue
-(next/previous, the next video when one ends) are controlled from the app, and
-the app shows the player's state. Player commands from the command line show in
+(next/previous, the next video when one ends) and captions are controlled from
+the app, and the app shows the player's state. Player commands from the command line show in
 the app too: `pause`, `seek` or `volume` change what the app shows, and `next` /
 `prev` move through the cast queue. A new cast video replaces the previous one in
-the same window; tapping Disconnect in the app closes it, while swiping the
-app's player down to search for the next video does not stop it. Opening something else
+the same window; tapping Disconnect in the app (or Stop casting on YouTube in a
+browser) closes it, while swiping the app's player down to search for the next
+video does not stop it. Opening something else
 with `tvctl open` takes the window over: the app shows the cast as stopped, and
 Disconnect then leaves the window alone.
 
