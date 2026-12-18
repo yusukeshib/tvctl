@@ -1,0 +1,28 @@
+name = "tver"
+description = "TVer (tver.jp episode and series pages; Japanese TV, plays only from Japan)"
+domains = ["tver.jp"]
+actions = ["play", "pause", "toggle", "seek", "volume", "speed"]
+examples = ["https://tver.jp/episodes/ep83er3x1k", "https://tver.jp/series/srf5mcrw4o"]
+# TVer only plays from Japan: its site, APIs and video CDN (STREAKS) go through
+# the jp proxy; nothing else does.
+region = "jp"
+proxy_domains = ["tver.jp", "streaks.jp"]
+notes = [
+  "Plays only from Japan: set a proxy in Japan once with `tvctl proxy set jp <url>` (e.g. socks5://127.0.0.1:25344 from wireproxy with a VPN's Japanese WireGuard config). Only TVer's hosts use it. Without it, or while it is down, `open`, `search` and `auth login tver` fail.",
+  "Needs a TVer login (`tvctl auth login tver`; sign in with the TVer ID).",
+  "URLs: `/episodes/<id>` plays that episode; `/series/<id>` plays the first episode listed on the series page. Episodes are available for a limited time (usually a week after broadcast).",
+  "Ads are not skipped. While `ad_showing` is true, seeking and speed are refused; `open --start` is applied after the ad (`pending`).",
+  "Status has `title` (episode), `series` and `episode_id`. There is no `next`/`previous`, subtitles, audio or quality control.",
+  "Speeds: 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2. The page remembers mute and volume between episodes; `unmute` or `volume` changes them.",
+]
+
+[auth]
+required = true
+login_url = "https://id.tver.jp/login"
+cookie_url = "https://id.tver.jp"
+# Set on id.tver.jp by a TVer ID sign-in.
+logged_in_cookies = ["latid"]
+
+[search]
+url = "https://tver.jp/search/{query}"
+kinds = ["series", "episode"]

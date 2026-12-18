@@ -6,8 +6,8 @@ screen. (It does not control physical TVs.) Commands print JSON to stdout
 (except `config`, which prints shell code); errors go to stderr with exit code 1.
 
 Services are plugins (`tvctl plugins` lists them). Currently: YouTube,
-Spotify (web player), Netflix, Amazon Prime Video (amazon.com and amazon.co.jp)
-and Crunchyroll.
+Spotify (web player), Netflix, Amazon Prime Video (amazon.com and amazon.co.jp),
+Crunchyroll and TVer (Japan only, through a proxy in Japan).
 macOS only for now.
 
 ## Install
@@ -87,6 +87,7 @@ tvctl search spotify 宇多田ヒカル --kind track --limit 5
 tvctl search netflix stranger things
 tvctl search primevideo 鬼滅の刃 --site jp     # amazon.co.jp; amazon.com without --site
 tvctl search crunchyroll frieren
+tvctl search tver 水曜日のダウンタウン
 
 tvctl auth login youtube             # sign in once in tvctl's Chrome profile
 tvctl auth login spotify
@@ -94,6 +95,7 @@ tvctl auth login primevideo             # amazon.com (US)
 tvctl auth login primevideo --site jp   # amazon.co.jp (a separate account)
 tvctl auth login netflix
 tvctl auth login crunchyroll
+tvctl auth login tver
 tvctl auth status
 tvctl plugins                        # services, domains, supported actions
 tvctl plugins netflix                # one service: URL examples, login, notes
@@ -101,6 +103,9 @@ tvctl plugins netflix                # one service: URL examples, login, notes
 tvctl duck on                        # lower the player to 10% while other audio plays
 tvctl duck on --apps ChatGPT --level 20   # only while ChatGPT plays, to 20%
 tvctl duck status / tvctl duck apps / tvctl duck off
+
+tvctl proxy set jp socks5://127.0.0.1:25344   # TVer's hosts go through a proxy in Japan
+tvctl proxy status / tvctl proxy remove jp
 ```
 
 There is one player window. `open` opens it if there is none; otherwise the URL
@@ -127,6 +132,38 @@ an error telling you to run `tvctl server up`.
 `--size` is the video area; layouts without `--size` fill their screen region.
 `tvctl --help` describes the workflow, the JSON output and error format, and
 examples; `tvctl <command> --help` describes each argument.
+
+## Regional proxies
+
+Some services only play from one country (`region` in `tvctl plugins`; TVer
+needs Japan). `tvctl proxy set <region> <url>` saves a proxy in that country
+(`proxy.json` in the data directory); tvctl's Chrome then gets a PAC script
+that sends only those services' hosts (the plugin's `proxy_domains`) to it.
+Everything else, including other services, connects directly. The proxied
+hosts have no direct fallback: while the proxy is down, they fail instead of
+connecting from your real location.
+
+- URLs: `socks5://host:port` (DNS is resolved by the proxy), `http://host:port`
+  or `https://host:port`, without a user or password (Chrome cannot send them
+  from a PAC script).
+- `open`, `search` and `auth login` of such a service fail at once when its
+  region has no proxy or the proxy does not accept connections.
+- Chrome reads proxy settings when it starts. After `proxy set` or `remove`,
+  `proxy status` shows `chrome_uses_current: false` until it restarts: the next
+  `open` of a regional service restarts it (closing the player), and `search`
+  or `auth login` of one restart it when no player is open.
+- A VPN with WireGuard configurations (for example Proton VPN) becomes a local
+  SOCKS5 proxy with [wireproxy](https://github.com/whyvl/wireproxy), without
+  routing the rest of the Mac through the VPN:
+
+  ```sh
+  # wireproxy.conf
+  WGConfig = /path/to/proton-jp.conf   # a Japanese server's WireGuard config
+  [Socks5]
+  BindAddress = 127.0.0.1:25344
+  ```
+
+  Run `wireproxy -c wireproxy.conf`, then `tvctl proxy set jp socks5://127.0.0.1:25344`.
 
 ## Ducking
 
@@ -242,6 +279,7 @@ quit that Chrome with Cmd+Q; tvctl then checks the login cookies.
 | `netflix` | required | all except previous, quality |
 | `primevideo` | required (amazon.com and/or amazon.co.jp account with Prime Video) | all except previous |
 | `crunchyroll` | required (most titles need Premium) | all except previous |
+| `tver` | required (TVer ID); needs a proxy in Japan | play, pause, toggle, seek, volume, mute, speed |
 
 Spotify links: tracks, albums, playlists, artists and episodes on
 `open.spotify.com`. A track link plays that track; other pages start from the top.
@@ -296,6 +334,19 @@ quit it, and retry. The plugin drives the web player's internal player object
 (reached through its React controls), so site changes can break it; the E2E
 tests detect that.
 
+TVer links: `tver.jp/episodes/<id>` and `tver.jp/series/<id>` (plays the
+first episode listed on the series page). TVer plays only from Japan: set a jp
+proxy first (see Regional proxies); its site, APIs and video CDN
+(`tver.jp`, `streaks.jp`) go through it. Playback needs a TVer ID login
+(`tvctl auth login tver`). An episode resumes where it was left unless
+`--start` is given; the player fills the window. Status includes `series` and
+`episode_id`. Ads are not skipped: while `ad_showing` is true, seeking and
+speed are refused and `open --start` is applied after the ad (`pending`).
+Speeds are 0.5 to 2 in steps of 0.25; there is no subtitle, audio, quality or
+next-episode control. The page remembers mute and volume between episodes. The
+plugin drives the page's STREAKS (video.js) player object, so site changes can
+break it; the E2E tests detect that.
+
 ## Plugins
 
 Each service is a directory `plugins/<name>/`:
@@ -318,6 +369,11 @@ Each service is a directory `plugins/<name>/`:
     `[auth.sites.<name>]` with their own `login_url`, `cookie_url` and
     `logged_in_cookies`; `auth login <service> --site <name>` signs in to one,
     and the service counts as logged in when any site is.
+  - optional `region`: the service only plays from this country (a
+    lowercase country code such as `jp`), so it needs that region's proxy
+    (`tvctl proxy set`), and `proxy_domains`: the hosts (with subdomains)
+    that go through it, such as the site, its APIs and its video CDN
+    (default: `domains`).
 - `chrome.js`: the adapter. It is loaded into every document of the player
   window while that plugin's content is shown, so it can restore its page state
   after reloads.
@@ -337,7 +393,7 @@ override built-ins with the same name.
 
 - `TVCTL_SOCKET`: server socket (default `$TMPDIR/tvctl.sock`; the log is
   next to it as `tvctl.log`)
-- `TVCTL_DATA_DIR`: data directory (Chrome profile, cast and duck settings)
+- `TVCTL_DATA_DIR`: data directory (Chrome profile, cast, duck and proxy settings)
 - `TVCTL_PLUGIN_DIR`: external plugin directory
 - `TVCTL_CHROME`: Chrome executable
 - `TVCTL_BLACKOUT_SECS`: how long a player stays paused or ended before it
@@ -363,6 +419,8 @@ TVCTL_E2E_PROFILE="$HOME/Library/Application Support/tvctl" \
   cargo test --test e2e_netflix -- --ignored --test-threads=1  # real Netflix (needs login)
 TVCTL_E2E_PROFILE="$HOME/Library/Application Support/tvctl" \
   cargo test --test e2e_crunchyroll -- --ignored --test-threads=1  # real Crunchyroll (needs login)
+TVCTL_E2E_PROFILE="$HOME/Library/Application Support/tvctl" \
+  cargo test --test e2e_tver -- --ignored --test-threads=1  # real TVer (needs login and a jp proxy)
 ```
 
 The end-to-end tests open windows. `e2e_fake` uses a fake plugin and a local site.

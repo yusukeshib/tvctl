@@ -41,6 +41,14 @@ pub struct Manifest {
     pub auth: Option<Auth>,
     /// `tvctl search`: the plugin's search page, scraped by its `search.js`.
     pub search: Option<Search>,
+    /// The service only plays from this country (a lowercase country code such
+    /// as `jp`); its hosts go through that region's proxy (`tvctl proxy set`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Hosts (and their subdomains) that must go through the region's proxy:
+    /// the site, its APIs and its video CDNs. Defaults to `domains`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proxy_domains: Vec<String>,
 }
 
 /// The file with a plugin's search scraper.
@@ -241,6 +249,10 @@ impl Plugin {
             "examples": m.examples,
             "actions": m.actions,
             "login": login,
+            "region": m.region.as_ref().map(|r| serde_json::json!({
+                "country": r,
+                "proxy_command": format!("tvctl proxy set {r} <url>"),
+            })),
             "search": m.search.as_ref().map(|s| serde_json::json!({
                 "command": format!("tvctl search {} <query>", m.name),
                 "kinds": s.kinds,
@@ -250,6 +262,16 @@ impl Plugin {
             "notes": m.notes,
             "source": self.source,
         })
+    }
+
+    /// Hosts sent to the region's proxy (with subdomains); empty without a region.
+    pub fn proxy_domains(&self) -> &[String] {
+        let m = &self.manifest;
+        match (&m.region, m.proxy_domains.is_empty()) {
+            (None, _) => &[],
+            (Some(_), true) => &m.domains,
+            (Some(_), false) => &m.proxy_domains,
+        }
     }
 
     pub fn file(&self, name: &str) -> Option<&str> {
@@ -268,6 +290,14 @@ impl Plugin {
         let manifest: Manifest = toml::from_str(manifest_src).context("parsing plugin.toml")?;
         if manifest.domains.is_empty() {
             bail!("plugin {}: `domains` is empty", manifest.name);
+        }
+        match &manifest.region {
+            Some(r) => crate::proxy::check_region(r)
+                .with_context(|| format!("plugin {}", manifest.name))?,
+            None if !manifest.proxy_domains.is_empty() => {
+                bail!("plugin {}: `proxy_domains` needs `region`", manifest.name)
+            }
+            None => {}
         }
         for a in &manifest.actions {
             if !ACTIONS.contains(&a.as_str()) {
@@ -422,7 +452,14 @@ impl Registry {
                 Some(_) => "login optional",
                 None => "no login",
             };
-            s.push_str(&format!("  {:<12} {} ({login})\n", m.name, m.description));
+            let region = match &m.region {
+                Some(r) => format!(", needs a {} proxy", r.to_ascii_uppercase()),
+                None => String::new(),
+            };
+            s.push_str(&format!(
+                "  {:<12} {} ({login}{region})\n",
+                m.name, m.description
+            ));
             if let Some(e) = m.examples.first() {
                 s.push_str(&format!("  {:<12} e.g. tvctl open '{e}'\n", ""));
             }
@@ -584,6 +621,37 @@ mod tests {
         for f in files {
             std::fs::write(dir.join(f), "// test").unwrap();
         }
+    }
+
+    #[test]
+    fn regions_and_proxy_domains() {
+        let load = |extra: &str| {
+            let files: BTreeMap<String, String> = [
+                (
+                    "plugin.toml".to_string(),
+                    format!("name = \"x\"\ndomains = [\"x.jp\"]\nactions = []\n{extra}"),
+                ),
+                (ADAPTER.to_string(), String::new()),
+            ]
+            .into();
+            Plugin::from_files(files, "test".into())
+        };
+        assert!(load("").unwrap().proxy_domains().is_empty());
+        assert_eq!(load("region = \"jp\"").unwrap().proxy_domains(), ["x.jp"]);
+        let p = load("region = \"jp\"\nproxy_domains = [\"x.jp\", \"cdn.jp\"]").unwrap();
+        assert_eq!(p.proxy_domains(), ["x.jp", "cdn.jp"]);
+        assert_eq!(
+            p.summary()["region"]["proxy_command"],
+            "tvctl proxy set jp <url>"
+        );
+        assert!(load("region = \"JP\"").is_err());
+        assert!(load("proxy_domains = [\"x.jp\"]").is_err());
+        let r = Registry::load_with(None).unwrap();
+        assert_eq!(
+            r.get("tver").unwrap().manifest.region.as_deref(),
+            Some("jp")
+        );
+        assert!(r.help_section().contains("needs a JP proxy"));
     }
 
     #[test]
@@ -780,7 +848,7 @@ mod tests {
         assert!(yt["login"].get("sites").is_none());
         let e = r.describe("hulu").unwrap_err().to_string();
         assert!(
-            e.contains("no plugin named \"hulu\" (plugins: crunchyroll, netflix, primevideo, spotify, youtube)"),
+            e.contains("no plugin named \"hulu\" (plugins: crunchyroll, netflix, primevideo, spotify, tver, youtube)"),
             "{e}"
         );
         let help = r.help_section();
