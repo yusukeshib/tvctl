@@ -69,19 +69,29 @@ fn start_poll(lounge: &Arc<Lounge>, tx: &Sender<Event>, generation: u64) -> Poll
     Poll { generation, alive }
 }
 
+/// Replaces the screen id (and its secret) with a new one from YouTube.
+fn renew_screen_id(id: &mut Identity) -> Result<()> {
+    let new = generate_screen_id()?;
+    id.screen_id = new.id;
+    id.screen_id_secret = new.secret;
+    Ok(())
+}
+
 /// Starts a Lounge session for the stored screen, creating a screen id if
-/// there is none or the stored one stopped working.
+/// there is none, it has no secret (state from before YouTube required one),
+/// or the stored one stopped working.
 fn connect(config: &Config, dir: &Path) -> Result<(Arc<Lounge>, Identity, Vec<Message>, Duration)> {
     let mut id = load_identity(dir);
     let mut fresh = false;
-    if id.screen_id.is_empty() {
-        id.screen_id = generate_screen_id()?;
+    if id.screen_id.is_empty() || id.screen_id_secret.is_empty() {
+        renew_screen_id(&mut id)?;
         fresh = true;
     }
     save_identity(dir, &id);
     let make = |id: &Identity| {
         Arc::new(Lounge::new(Screen {
             screen_id: id.screen_id.clone(),
+            screen_id_secret: id.screen_id_secret.clone(),
             device_id: id.device_id.clone(),
             name: config.name.clone(),
         }))
@@ -91,7 +101,7 @@ fn connect(config: &Config, dir: &Path) -> Result<(Arc<Lounge>, Identity, Vec<Me
         Ok((messages, refresh)) => Ok((lounge, id, messages, refresh)),
         Err(e) if !fresh => {
             eprintln!("cast: the stored screen id failed ({e:#}); creating a new one");
-            id.screen_id = generate_screen_id()?;
+            renew_screen_id(&mut id)?;
             save_identity(dir, &id);
             let lounge = make(&id);
             let (messages, refresh) = lounge.begin()?;
@@ -869,6 +879,7 @@ mod tests {
             host,
             Arc::new(Lounge::new(Screen {
                 screen_id: String::new(),
+                screen_id_secret: String::new(),
                 device_id: String::new(),
                 name: String::new(),
             })),

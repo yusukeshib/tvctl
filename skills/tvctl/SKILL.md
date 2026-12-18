@@ -123,8 +123,9 @@ Chrome profile, not the user's everyday browser.
 - `server up` fails because it cannot use the macOS login keychain (for
   example over SSH): Chrome would lose tvctl's logins there. Ask the user to
   run `tvctl server up` from a terminal on the Mac's own screen.
-- `server up` or `cast on` fails because the cast receiver could not start:
-  follow the error, or turn casting off with `tvctl cast off`.
+- The cast receiver could not start: `cast on` fails, and `server up` still
+  starts the server but warns and reports `cast_error` (the receiver retries
+  every 30 seconds). Follow the error, or turn casting off with `tvctl cast off`.
 - `tvctl duck status` shows `"monitoring": true` but players are never lowered
   (`peak_db` stays null while other audio plays): macOS has not granted system
   audio recording. Ask the user to allow the app that runs tvctl (e.g. the

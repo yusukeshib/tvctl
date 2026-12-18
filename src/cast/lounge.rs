@@ -135,6 +135,8 @@ fn parse_value(s: &str) -> Parsed {
 #[derive(Debug, Clone)]
 pub struct Screen {
     pub screen_id: String,
+    /// Proves ownership of `screen_id`; YouTube rejects bind sessions without it.
+    pub screen_id_secret: String,
     pub device_id: String,
     pub name: String,
 }
@@ -235,19 +237,44 @@ fn body_text(resp: ureq::http::Response<ureq::Body>, what: &str) -> Result<Strin
     Ok(text)
 }
 
-/// Asks YouTube for a new screen id.
-pub fn generate_screen_id() -> Result<String> {
+/// A screen id and the secret that goes with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenId {
+    pub id: String,
+    pub secret: String,
+}
+
+/// Asks YouTube for a new screen id and its secret (as the YouTube TV app does
+/// with `enable_screen_id_secret_generation`).
+pub fn generate_screen_id() -> Result<ScreenId> {
     let resp = agent(Some(Duration::from_secs(20)))
-        .get(format!("{BASE}/pairing/generate_screen_id"))
+        .get(format!(
+            "{BASE}/pairing/generate_screen_id?enable_screen_id_secret_generation=true"
+        ))
         .call()
         .context("generating a screen id")?;
-    let id = body_text(resp, "generating a screen id")?
-        .trim()
-        .to_string();
-    if id.is_empty() || id.len() > 200 {
-        bail!("unexpected screen id {id:?}");
-    }
-    Ok(id)
+    parse_screen_id(&body_text(resp, "generating a screen id")?)
+}
+
+/// Parses `{"screenId": ..., "screenIdSecret": ...}`.
+fn parse_screen_id(text: &str) -> Result<ScreenId> {
+    let v: Value = serde_json::from_str(text.trim()).with_context(|| {
+        format!(
+            "unexpected screen id response {:?}",
+            text.chars().take(200).collect::<String>()
+        )
+    })?;
+    let field = |k: &str| {
+        v[k].as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 500)
+            .map(str::to_string)
+            .with_context(|| format!("no {k} in the screen id response {v}"))
+    };
+    Ok(ScreenId {
+        id: field("screenId")?,
+        secret: field("screenIdSecret")?,
+    })
 }
 
 /// Form fields of a request that sends `messages`.
@@ -303,6 +330,7 @@ impl Lounge {
             ("cst", "m".to_string()),
             ("mdxVersion", "2".to_string()),
             ("loungeIdToken", b.lounge_token.clone()),
+            ("screenIdSecret", s.screen_id_secret.clone()),
             ("VER", "8".to_string()),
             ("v", "2".to_string()),
             ("zx", random_hex(12)),
@@ -490,6 +518,8 @@ impl Lounge {
                 ("screen_id", s.screen_id.as_str()),
                 ("screen_name", s.name.as_str()),
                 ("device_id", s.device_id.as_str()),
+                ("screenId", s.screen_id.as_str()),
+                ("screenIdSecret", s.screen_id_secret.as_str()),
             ])
             .context("registering the pairing code")?;
         body_text(resp, "registering the pairing code").map(|_| ())
@@ -510,6 +540,8 @@ impl Lounge {
             .query("screen_id", s.screen_id.clone())
             .query("screen_name", s.name.clone())
             .query("device_id", s.device_id.clone())
+            .query("screenId", s.screen_id.clone())
+            .query("screenIdSecret", s.screen_id_secret.clone())
             .call()
             .context("getting a TV code")?;
         let code = body_text(resp, "getting a TV code")?.trim().to_string();
@@ -579,6 +611,7 @@ mod tests {
     fn bind_queries() {
         let l = Lounge::new(Screen {
             screen_id: "scr".into(),
+            screen_id_secret: "sec".into(),
             device_id: "dev".into(),
             name: "tvctl".into(),
         });
@@ -600,11 +633,46 @@ mod tests {
         let q = l.query(&mut b, BindKind::Send);
         assert_eq!(get(&q, "RID").as_deref(), Some("42000"));
         assert_eq!(get(&q, "loungeIdToken").as_deref(), Some("tok"));
+        assert_eq!(get(&q, "screenIdSecret").as_deref(), Some("sec"));
         assert_eq!(b.rid, 42001);
+        let q = l.query(&mut b, BindKind::Init);
+        assert_eq!(get(&q, "screenIdSecret").as_deref(), Some("sec"));
         let url = Lounge::bind_url(&q);
         assert!(
             url.starts_with("https://www.youtube.com/api/lounge/bc/bind?device=LOUNGE_SCREEN&")
         );
+    }
+
+    #[test]
+    fn parses_screen_id_with_secret() {
+        let s = parse_screen_id("{\"screenId\":\"abc\",\"screenIdSecret\":\"Ci0=\"}\n").unwrap();
+        assert_eq!(
+            s,
+            ScreenId {
+                id: "abc".into(),
+                secret: "Ci0=".into()
+            }
+        );
+        // The old plain-text response has no secret, which YouTube now requires.
+        assert!(parse_screen_id("b4ervu8g5te0oev8no4ic2pgib").is_err());
+        assert!(parse_screen_id("{\"screenId\":\"abc\"}").is_err());
+    }
+
+    /// YouTube rejects a bind session without the screen id secret (HTTP 403
+    /// "Invalid or missing screen id secret").
+    #[test]
+    #[ignore = "needs network; run with --ignored"]
+    fn live_session_with_a_new_screen_id() {
+        let id = generate_screen_id().unwrap();
+        let l = Lounge::new(Screen {
+            screen_id: id.id,
+            screen_id_secret: id.secret,
+            device_id: random_uuid(),
+            name: "tvctl test".into(),
+        });
+        l.begin().unwrap();
+        let code = l.pairing_code().unwrap();
+        assert!(code.chars().any(|c| c.is_ascii_digit()), "{code:?}");
     }
 
     #[test]
