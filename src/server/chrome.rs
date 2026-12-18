@@ -286,6 +286,12 @@ impl Backend {
                     &profile,
                     &[
                         "--remote-debugging-port=0",
+                        // The debugging port sets navigator.webdriver, and YouTube
+                        // then serves empty captions (clearing it from the page is
+                        // not enough). --test-type keeps Chrome from warning about
+                        // the flag.
+                        "--disable-blink-features=AutomationControlled",
+                        "--test-type",
                         "--no-startup-window",
                         "--no-first-run",
                         "--no-default-browser-check",

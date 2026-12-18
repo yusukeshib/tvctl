@@ -35,6 +35,9 @@ pub const LOCAL_NETWORK_BLOCKED: &str = "macOS is blocking tvctl from the local 
 /// Handles `POST /apps/YouTube` with the request body.
 pub type LaunchFn = Box<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
+/// Handles `DELETE /apps/YouTube/<instance>`: the sender stops the app.
+pub type StopFn = Box<dyn Fn() + Send + Sync>;
+
 /// What the DIAL server tells and does.
 pub struct Device {
     pub uuid: String,
@@ -43,6 +46,8 @@ pub struct Device {
     pub pid: String,
     /// Called with the body of `POST /apps/YouTube` (form: pairingCode, theme, ...).
     pub launch: LaunchFn,
+    /// Called on `DELETE` of the running app (Chrome's "Stop casting").
+    pub stop: StopFn,
 }
 
 /// The running DIAL receiver: HTTP server and SSDP responder.
@@ -258,7 +263,7 @@ fn search_targets(uuid: &str) -> [String; 5] {
 }
 
 /// The reply to an M-SEARCH for `st`, or None if this device does not match.
-fn search_reply(msg: &str, uuid: &str, location: &str) -> Option<String> {
+fn search_reply(msg: &str, uuid: &str, location: &str, ids: &str) -> Option<String> {
     let (method, headers) = parse_ssdp(msg)?;
     if method != "M-SEARCH" {
         return None;
@@ -268,16 +273,32 @@ fn search_reply(msg: &str, uuid: &str, location: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: {SERVER}\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\nBOOTID.UPNP.ORG: 1\r\nCONFIGID.UPNP.ORG: 1\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nEXT:\r\nLOCATION: {location}\r\nSERVER: {SERVER}\r\nST: {st}\r\nUSN: uuid:{uuid}::{st}\r\n{ids}\r\n"
     ))
 }
 
-fn notify(socket: &UdpSocket, uuid: &str, port: u16, nts: &str) {
+/// `BOOTID.UPNP.ORG` and `CONFIGID.UPNP.ORG` headers. Both change whenever the
+/// receiver restarts, so senders drop a cached description of the previous run:
+/// its HTTP port is new each run, and Chrome otherwise keeps using the old app
+/// URL (casting from the web failed after a restart until its cache expired).
+fn upnp_ids(boot_id: u32, port: u16) -> String {
+    format!("BOOTID.UPNP.ORG: {boot_id}\r\nCONFIGID.UPNP.ORG: {port}\r\n")
+}
+
+/// Boot id of this run: seconds since the epoch (UPnP allows up to 2^31 - 1).
+fn boot_id() -> u32 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_secs());
+    (secs % (1 << 31)) as u32
+}
+
+fn notify(socket: &UdpSocket, uuid: &str, port: u16, ids: &str, nts: &str) {
     for ip in interface_addrs() {
         let location = format!("http://{ip}:{port}/ssdp/device-desc.xml");
         for nt in &search_targets(uuid)[..3] {
             let msg = format!(
-                "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {nt}\r\nNTS: {nts}\r\nSERVER: {SERVER}\r\nUSN: uuid:{uuid}::{nt}\r\n\r\n"
+                "NOTIFY * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: {location}\r\nNT: {nt}\r\nNTS: {nts}\r\nSERVER: {SERVER}\r\nUSN: uuid:{uuid}::{nt}\r\n{ids}\r\n"
             );
             let _ = socket2::SockRef::from(socket).set_multicast_if_v4(&ip);
             let _ = socket.send_to(msg.as_bytes(), (SSDP_ADDR, SSDP_PORT));
@@ -293,6 +314,7 @@ fn serve_ssdp(
     stop: &AtomicBool,
     discovery_error: &Mutex<Option<String>>,
 ) {
+    let ids = upnp_ids(boot_id(), port);
     let mut last_notify: Option<Instant> = None;
     let mut last_check = Instant::now();
     let mut last_probe = Instant::now();
@@ -347,7 +369,7 @@ fn serve_ssdp(
             }
         }
         if last_notify.is_none_or(|t| t.elapsed() >= NOTIFY_EVERY) {
-            notify(&socket, &device.uuid, port, "ssdp:alive");
+            notify(&socket, &device.uuid, port, &ids, "ssdp:alive");
             last_notify = Some(Instant::now());
         }
         let Ok((n, peer)) = socket.recv_from(&mut buf) else {
@@ -369,14 +391,14 @@ fn serve_ssdp(
             continue;
         };
         let location = format!("http://{ip}:{port}/ssdp/device-desc.xml");
-        if let Some(reply) = search_reply(&msg, &device.uuid, &location) {
+        if let Some(reply) = search_reply(&msg, &device.uuid, &location, &ids) {
             match socket.send_to(reply.as_bytes(), peer) {
                 Ok(_) => super::trace(format_args!("SSDP search from {peer}, answered")),
                 Err(e) => super::trace(format_args!("SSDP search from {peer}, reply failed: {e}")),
             }
         }
     }
-    notify(&socket, &device.uuid, port, "ssdp:byebye");
+    notify(&socket, &device.uuid, port, &ids, "ssdp:byebye");
 }
 
 // ---------- HTTP ----------
@@ -422,7 +444,7 @@ fn app_desc(device: &Device) -> String {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <service xmlns="urn:dial-multiscreen-org:schemas:dial" dialVer="1.7">
   <name>YouTube</name>
-  <options allowStop="false"/>
+  <options allowStop="true"/>
   <state>running</state>
   <link rel="run" href="{}"/>
 </service>
@@ -486,9 +508,12 @@ fn respond(device: &Device, req: &HttpRequest, base: &str) -> (&'static str, Vec
                 ("503 Service Unavailable", Vec::new(), String::new())
             }
         },
-        ("DELETE", p) if p.starts_with("/apps/YouTube") => {
-            ("405 Method Not Allowed", Vec::new(), String::new())
+        // The instance named by `Location` or `<link rel="run">`; Chrome uses `run`.
+        ("DELETE", p) if p.starts_with("/apps/YouTube/") => {
+            (device.stop)();
+            ("200 OK", Vec::new(), String::new())
         }
+        ("DELETE", "/apps/YouTube") => ("405 Method Not Allowed", Vec::new(), String::new()),
         ("GET", "/apps") => ("204 No Content", Vec::new(), String::new()),
         _ => ("404 Not Found", Vec::new(), String::new()),
     }
@@ -547,6 +572,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn device(launched: Arc<Mutex<Vec<String>>>) -> Device {
+        let stopped = launched.clone();
         Device {
             uuid: "u-1".into(),
             name: "My <TV>".into(),
@@ -558,6 +584,7 @@ mod tests {
                 }
                 Ok(())
             }),
+            stop: Box::new(move || stopped.lock().unwrap().push("stop".into())),
         }
     }
 
@@ -598,8 +625,14 @@ mod tests {
         );
         let (s, _, _) = respond(&d, &req("POST", "/apps/YouTube", "fail"), base);
         assert_eq!(s, "503 Service Unavailable");
+        // Chrome's "Stop casting" deletes `run`.
         assert_eq!(
-            respond(&d, &req("DELETE", "/apps/YouTube/pid-1", ""), base).0,
+            respond(&d, &req("DELETE", "/apps/YouTube/run", ""), base).0,
+            "200 OK"
+        );
+        assert_eq!(launched.lock().unwrap().last().unwrap(), "stop");
+        assert_eq!(
+            respond(&d, &req("DELETE", "/apps/YouTube", ""), base).0,
             "405 Method Not Allowed"
         );
         assert_eq!(
@@ -616,29 +649,32 @@ mod tests {
             )
         };
         let loc = "http://10.0.0.2:4000/ssdp/device-desc.xml";
-        let r = search_reply(&search(DIAL_SERVICE), "u-1", loc).unwrap();
+        let ids = upnp_ids(7, 4000);
+        let r = search_reply(&search(DIAL_SERVICE), "u-1", loc, &ids).unwrap();
         assert!(r.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(r.contains(&format!("LOCATION: {loc}\r\n")));
         assert!(r.contains(&format!("ST: {DIAL_SERVICE}\r\n")));
         assert!(r.contains(&format!("USN: uuid:u-1::{DIAL_SERVICE}\r\n")));
-        assert!(search_reply(&search("ssdp:all"), "u-1", loc).is_some());
-        assert!(search_reply(&search("uuid:u-1"), "u-1", loc).is_some());
+        assert!(r.contains("BOOTID.UPNP.ORG: 7\r\nCONFIGID.UPNP.ORG: 4000\r\n\r\n"));
+        assert!(search_reply(&search("ssdp:all"), "u-1", loc, &ids).is_some());
+        assert!(search_reply(&search("uuid:u-1"), "u-1", loc, &ids).is_some());
         assert!(
             search_reply(
                 &search("urn:schemas-upnp-org:device:MediaRenderer:1"),
                 "u-1",
-                loc
+                loc,
+                &ids
             )
             .is_none()
         );
-        assert!(search_reply("NOTIFY * HTTP/1.1\r\nNT: x\r\n\r\n", "u-1", loc).is_none());
+        assert!(search_reply("NOTIFY * HTTP/1.1\r\nNT: x\r\n\r\n", "u-1", loc, &ids).is_none());
     }
 
     #[test]
     fn probe_is_recognized_and_not_answered() {
         let msg = probe_message("42-7");
         assert_eq!(probe_nonce(&msg).as_deref(), Some("42-7"));
-        assert!(search_reply(&msg, "u-1", "http://x/").is_none());
+        assert!(search_reply(&msg, "u-1", "http://x/", "").is_none());
         let other = "M-SEARCH * HTTP/1.1\r\nST: ssdp:all\r\n\r\n";
         assert_eq!(probe_nonce(other), None);
     }
