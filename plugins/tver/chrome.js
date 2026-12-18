@@ -28,6 +28,12 @@ window.__tvctl = (() => {
       html, body { overflow: hidden !important; }
       [class*="AppLayout_header"] { display: none !important; }
       [class*="PlayerLayout_host"] { z-index: auto !important; }
+      /* The player's wrapper clips (overflow) and isolates its stacking at some
+         window sizes, which hid the fixed video under the page: make it the
+         full-window layer itself. */
+      [class*="PlayerLayout_jail"] { position: fixed !important; inset: 0 !important;
+        width: 100vw !important; height: 100vh !important; overflow: visible !important;
+        isolation: auto !important; z-index: 2147483000 !important; transform: none !important; }
       [class*="EpisodePlayer_videoContainer"] { position: fixed !important; inset: 0 !important;
         z-index: 2147483000 !important; width: 100vw !important; height: 100vh !important;
         max-width: none !important; max-height: none !important; margin: 0 !important;
