@@ -27,15 +27,40 @@ struct Router {
     cast: cast::Cast,
     proxy: Mutex<proxy::Config>,
     /// WireGuard tunnels of the regions that use them.
-    tunnels: Mutex<std::collections::BTreeMap<String, Tunnel>>,
+    tunnels: Arc<Mutex<std::collections::BTreeMap<String, Tunnel>>>,
 }
 
-/// A region's WireGuard tunnel, or why it is not running.
+/// A region's WireGuard tunnel.
 struct Tunnel {
-    /// The config it runs with (from the keychain) and its port.
-    conf: String,
-    port: u16,
-    state: Result<crate::wireguard::Tunnel, String>,
+    /// The port and import id it was started for.
+    key: (u16, u64),
+    /// Which start this is, so a late result of a replaced start is dropped.
+    generation: u64,
+    state: TunnelState,
+}
+
+enum TunnelState {
+    Starting,
+    Running(crate::wireguard::Tunnel),
+    Failed(String),
+}
+
+const STARTING: &str = "starting; if macOS asks whether tvctl may use the keychain, allow it \
+                        (enter the login password, then Always Allow)";
+
+/// Reads `region`'s WireGuard config from the keychain and starts its tunnel.
+fn start_tunnel(region: &str, port: u16) -> Result<crate::wireguard::Tunnel, String> {
+    let conf = crate::keychain::secret(&proxy::secret_name(region))
+        .map_err(|e| format!("{e:#}"))?
+        .ok_or_else(|| {
+            format!(
+                "its config is not in the keychain; run `tvctl proxy import {region} <file>` again"
+            )
+        })?;
+    let listen = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    crate::wireguard::Conf::parse(&conf)
+        .and_then(|c| crate::wireguard::Tunnel::start(c, listen))
+        .map_err(|e| format!("{e:#}"))
 }
 
 fn host_error(e: anyhow::Error) -> HostError {
@@ -251,12 +276,17 @@ impl Router {
             self.sync_tunnels(&config);
             let tunnels = self.tunnels.lock().unwrap();
             match tunnels.get(region).map(|t| &t.state) {
-                Some(Ok(t)) => {
+                Some(TunnelState::Running(t)) => {
                     if let Some(e) = t.status()["error"].as_str() {
                         return Err(format!("the {region} WireGuard tunnel: {e}"));
                     }
                 }
-                Some(Err(e)) => return Err(format!("the {region} WireGuard tunnel: {e}")),
+                Some(TunnelState::Starting) => {
+                    return Err(format!("the {region} WireGuard tunnel: {STARTING}"));
+                }
+                Some(TunnelState::Failed(e)) => {
+                    return Err(format!("the {region} WireGuard tunnel: {e}"));
+                }
                 None => return Err(format!("the {region} WireGuard tunnel is not running")),
             }
         }
@@ -270,51 +300,55 @@ impl Router {
         *self.proxy.lock().unwrap() = config;
     }
 
-    /// Runs a tunnel for each WireGuard region of `config` with its config
-    /// from the keychain, restarting those whose config or port changed and
-    /// retrying those that could not start; stops the rest.
+    /// Runs a tunnel for each WireGuard region of `config`, restarting those
+    /// whose import or port changed and retrying those that could not start;
+    /// stops the rest. Tunnels start on their own thread: reading the config
+    /// from the keychain can wait for the user to allow it (macOS asks again
+    /// after tvctl is rebuilt or updated), and nothing else may wait for that.
     fn sync_tunnels(&self, config: &proxy::Config) {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut tunnels = self.tunnels.lock().unwrap();
-        let wanted: std::collections::BTreeMap<&String, u16> = config
+        let wanted: std::collections::BTreeMap<&String, &proxy::WireGuard> = config
             .regions
             .iter()
-            .filter_map(|(r, p)| Some((r, p.wireguard()?.port)))
+            .filter_map(|(r, p)| Some((r, p.wireguard()?)))
             .collect();
         tunnels.retain(|r, _| wanted.contains_key(r));
-        for (region, port) in wanted {
-            let conf = match crate::keychain::secret(&proxy::secret_name(region)) {
-                Ok(Some(c)) => Ok(c),
-                Ok(None) => Err(format!(
-                    "its config is not in the keychain; run `tvctl proxy import {region} <file>` \
-                     again"
-                )),
-                Err(e) => Err(format!("{e:#}")),
-            };
-            let current = tunnels.get(region).is_some_and(|t| {
-                t.state.is_ok() && t.port == port && conf.as_ref().is_ok_and(|c| *c == t.conf)
-            });
-            if current {
+        for (region, wg) in wanted {
+            let key = (wg.port, wg.id);
+            if tunnels
+                .get(region)
+                .is_some_and(|t| t.key == key && !matches!(t.state, TunnelState::Failed(_)))
+            {
                 continue;
             }
             // Stop the old tunnel first: the new one takes its port.
             tunnels.remove(region);
-            let listen = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            let state = conf.clone().and_then(|c| {
-                crate::wireguard::Conf::parse(&c)
-                    .and_then(|c| crate::wireguard::Tunnel::start(c, listen))
-                    .map_err(|e| format!("{e:#}"))
-            });
-            if let Err(e) = &state {
-                eprintln!("the {region} WireGuard tunnel did not start: {e}");
-            }
+            let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tunnels.insert(
                 region.clone(),
                 Tunnel {
-                    conf: conf.unwrap_or_default(),
-                    port,
-                    state,
+                    key,
+                    generation,
+                    state: TunnelState::Starting,
                 },
             );
+            let (all, region, port) = (self.tunnels.clone(), region.clone(), wg.port);
+            std::thread::spawn(move || {
+                let state = match start_tunnel(&region, port) {
+                    Ok(t) => TunnelState::Running(t),
+                    Err(e) => {
+                        eprintln!("the {region} WireGuard tunnel did not start: {e}");
+                        TunnelState::Failed(e)
+                    }
+                };
+                let mut all = all.lock().unwrap();
+                if let Some(t) = all.get_mut(&region)
+                    && t.generation == generation
+                {
+                    t.state = state;
+                }
+            });
         }
     }
 
@@ -325,8 +359,9 @@ impl Router {
         for (region, t) in self.tunnels.lock().unwrap().iter() {
             let r = &mut v["regions"][region];
             let tunnel = match &t.state {
-                Ok(t) => t.status(),
-                Err(e) => json!({ "error": e }),
+                TunnelState::Running(t) => t.status(),
+                TunnelState::Starting => json!({ "error": STARTING }),
+                TunnelState::Failed(e) => json!({ "error": e }),
             };
             if let Some(e) = tunnel["error"].as_str() {
                 r["reachable"] = json!(false);
@@ -372,7 +407,7 @@ pub fn run() -> Result<()> {
         duck: duck::Duck::new(duck::load()),
         cast: cast::Cast::new(cast::load()),
         proxy: Mutex::default(),
-        tunnels: Mutex::default(),
+        tunnels: Arc::default(),
     });
     router.set_proxy(proxy::load());
     let duck_host = router.clone();

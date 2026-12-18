@@ -154,7 +154,16 @@ fn wireguard_import() {
     // With a server: the tunnel listens on the saved port; importing again
     // keeps the port.
     run(&["server", "up"]);
-    let s = run(&["proxy", "status"]);
+    // The tunnel starts in the background (the keychain may ask first).
+    let running = || {
+        let mut s = Value::Null;
+        eventually("the tunnel", Duration::from_secs(10), || {
+            s = run(&["proxy", "status"]);
+            s["regions"]["jp"]["tunnel"]["listen"].is_string()
+        });
+        s
+    };
+    let s = running();
     let jp = &s["regions"]["jp"];
     assert_eq!(jp["reachable"], true, "{s}");
     assert_eq!(jp["tunnel"]["handshake"], false, "{s}");
@@ -164,6 +173,13 @@ fn wireguard_import() {
     );
     let s = run(&["proxy", "import", "jp", file.to_str().unwrap()]);
     assert_eq!(s["regions"]["jp"]["proxy"], url.as_str(), "{s}");
+    assert!(
+        s["regions"]["jp"]["tunnel"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("starting")),
+        "a new import restarts the tunnel: {s}"
+    );
+    let s = running();
     assert_eq!(s["regions"]["jp"]["reachable"], true, "{s}");
 
     // A URL replaces it and the secret goes.

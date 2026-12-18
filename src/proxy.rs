@@ -42,6 +42,10 @@ pub struct WireGuard {
     /// The local port of the tunnel's SOCKS5 proxy, fixed at import so
     /// Chrome's proxy settings stay the same across server restarts.
     pub port: u16,
+    /// Changes on each import, so the server restarts the tunnel with the
+    /// new config without reading the keychain to compare.
+    #[serde(default)]
+    pub id: u64,
 }
 
 impl Proxy {
@@ -326,14 +330,16 @@ mod tests {
         c.regions.insert(
             "jp".into(),
             Proxy::WireGuard {
-                wireguard: WireGuard { port: 40123 },
+                wireguard: WireGuard { port: 40123, id: 5 },
             },
         );
         let raw = serde_json::to_string(&c).unwrap();
         assert_eq!(
             raw,
-            r#"{"jp":{"wireguard":{"port":40123}},"us":"http://h:1"}"#
+            r#"{"jp":{"wireguard":{"port":40123,"id":5}},"us":"http://h:1"}"#
         );
+        let old: Config = serde_json::from_str(r#"{"jp":{"wireguard":{"port":40123}}}"#).unwrap();
+        assert_eq!(old.regions["jp"].wireguard().unwrap().id, 0);
         assert_eq!(serde_json::from_str::<Config>(&raw).unwrap(), c);
         assert_eq!(c.get("jp").unwrap(), "socks5://127.0.0.1:40123");
         let s = pac(&[tver()], &c).unwrap();

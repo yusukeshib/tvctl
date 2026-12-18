@@ -259,7 +259,13 @@ pub fn proxy_import(region: &str, file: &std::path::Path) -> Result<Value> {
     config.regions.insert(
         region.to_string(),
         Proxy::WireGuard {
-            wireguard: WireGuard { port },
+            wireguard: WireGuard {
+                port,
+                id: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1),
+            },
         },
     );
     proxy_set(config)
