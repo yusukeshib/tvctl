@@ -110,6 +110,71 @@ fn tver_controls() {
     );
 }
 
+/// `proxy import` keeps the config as a secret (files here instead of the
+/// keychain), the server runs a tunnel on the saved port, and `remove`
+/// deletes the secret. The server does not answer, so there is no handshake.
+#[test]
+fn wireguard_import() {
+    let env = Env::new();
+    let secrets = env.path("secrets");
+    let vars = [("TVCTL_TEST_SECRETS_DIR", secrets.to_str().unwrap())];
+    let run = |args: &[&str]| {
+        env.run_with_env(args, &vars)
+            .unwrap_or_else(|e| panic!("tvctl {args:?} failed: {e}"))
+    };
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+    let conf = format!(
+        "[Interface]\nPrivateKey = {key}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n\
+         [Peer]\nPublicKey = {key}\nAllowedIPs = 0.0.0.0/0\nEndpoint = {}\n",
+        silent.local_addr().unwrap()
+    );
+    let file = env.path("jp.conf");
+    std::fs::write(&file, conf.replace("DNS = 10.2.0.1\n", "")).unwrap();
+    let e = env
+        .run_with_env(&["proxy", "import", "jp", file.to_str().unwrap()], &vars)
+        .unwrap_err();
+    assert!(e.contains("no DNS") && !e.contains(key), "{e}");
+    std::fs::write(&file, &conf).unwrap();
+
+    // Without a server: saved, and status says where the tunnel runs.
+    let s = run(&["proxy", "import", "jp", file.to_str().unwrap()]);
+    let jp = &s["regions"]["jp"];
+    assert_eq!(jp["type"], "wireguard", "{s}");
+    assert!(jp["error"].as_str().unwrap().contains("server up"), "{s}");
+    let url = jp["proxy"].as_str().unwrap().to_string();
+    assert!(url.starts_with("socks5://127.0.0.1:"), "{url}");
+    assert_eq!(
+        std::fs::read_to_string(secrets.join("wireguard-jp")).unwrap(),
+        conf
+    );
+    let saved = std::fs::read_to_string(env.data.join("proxy.json")).unwrap();
+    assert!(!saved.contains(key), "{saved}");
+
+    // With a server: the tunnel listens on the saved port; importing again
+    // keeps the port.
+    run(&["server", "up"]);
+    let s = run(&["proxy", "status"]);
+    let jp = &s["regions"]["jp"];
+    assert_eq!(jp["reachable"], true, "{s}");
+    assert_eq!(jp["tunnel"]["handshake"], false, "{s}");
+    assert_eq!(
+        format!("socks5://{}", jp["tunnel"]["listen"].as_str().unwrap()),
+        url
+    );
+    let s = run(&["proxy", "import", "jp", file.to_str().unwrap()]);
+    assert_eq!(s["regions"]["jp"]["proxy"], url.as_str(), "{s}");
+    assert_eq!(s["regions"]["jp"]["reachable"], true, "{s}");
+
+    // A URL replaces it and the secret goes.
+    run(&["proxy", "set", "jp", "socks5://127.0.0.1:9"]);
+    assert!(!secrets.join("wireguard-jp").exists());
+    run(&["proxy", "import", "jp", file.to_str().unwrap()]);
+    run(&["proxy", "remove", "jp"]);
+    assert!(!secrets.join("wireguard-jp").exists());
+    run(&["server", "down"]);
+}
+
 /// Without a jp proxy, TVer is refused before anything loads; proxy settings
 /// are validated and saved.
 #[test]

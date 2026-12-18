@@ -270,7 +270,11 @@ mod tests {
             Request::CastCode,
             Request::Proxy {
                 config: crate::proxy::Config {
-                    regions: [("jp".to_string(), "socks5://127.0.0.1:1080".to_string())].into(),
+                    regions: [(
+                        "jp".to_string(),
+                        crate::proxy::Proxy::Url("socks5://127.0.0.1:1080".to_string()),
+                    )]
+                    .into(),
                 },
             },
             Request::ProxyStatus,

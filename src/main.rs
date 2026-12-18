@@ -13,6 +13,7 @@ mod proxy;
 mod server;
 mod shell;
 mod timeparse;
+mod wireguard;
 
 use anyhow::{Result, anyhow};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -74,7 +75,7 @@ Examples:
   tvctl screenshot /tmp/now.png   # see what the window shows
   tvctl duck on --apps ChatGPT    # lower the player while ChatGPT speaks
   tvctl auth login youtube        # one-time login (needed for Spotify, Netflix, Prime Video, Crunchyroll, TVer)
-  tvctl proxy set jp socks5://127.0.0.1:25344   # TVer plays only from Japan";
+  tvctl proxy import jp proton-jp.conf   # TVer plays only from Japan: a VPN's WireGuard config";
 
 #[derive(Parser)]
 #[command(version, about = ABOUT, long_about = LONG_ABOUT, after_long_help = AFTER_LONG_HELP)]
@@ -339,14 +340,26 @@ enum CastCmd {
 
 #[derive(Subcommand)]
 enum ProxyCmd {
-    /// Use a proxy in a country for the services that need it (saved).
+    /// Use a VPN's WireGuard config as the proxy for a country (saved).
+    ///
+    /// The tvctl server runs the WireGuard tunnel itself (no VPN app, no
+    /// root) and serves a SOCKS5 proxy on a local port; only the services
+    /// that need the country go through it. The config, with its private
+    /// key, is kept in the login keychain, not in a file; the file can be
+    /// deleted afterwards. Get one from the VPN's site, e.g. Proton VPN:
+    /// Downloads > WireGuard configuration, a server in that country.
+    Import {
+        /// Country code, e.g. jp.
+        region: String,
+        /// The WireGuard config file (wg-quick format, one [Peer]).
+        file: std::path::PathBuf,
+    },
+    /// Use a proxy URL in a country for the services that need it (saved).
     ///
     /// Only those services' hosts go through it (a PAC script in tvctl's
     /// Chrome); everything else connects directly. If the proxy is down they
-    /// fail instead of connecting directly. For a VPN with WireGuard configs
-    /// (e.g. Proton VPN), run wireproxy with the config and use its SOCKS5
-    /// address. tvctl's Chrome restarts with new settings the next time such a
-    /// service is used.
+    /// fail instead of connecting directly. tvctl's Chrome restarts with new
+    /// settings the next time such a service is used.
     Set {
         /// Country code, e.g. jp.
         region: String,
@@ -438,6 +451,7 @@ enum Plan {
     CastStatus,
     CastCode,
     ProxySet(proxy::Config),
+    ProxyImport(String, std::path::PathBuf),
     ProxyStatus,
     Remote(Request),
 }
@@ -460,8 +474,14 @@ fn plan(cmd: Cmd) -> Result<Plan> {
                     proxy::check_region(&region)?;
                     proxy::Endpoint::parse(&url)?;
                     let mut config = proxy::load();
-                    config.regions.insert(region, url.trim().to_string());
+                    config
+                        .regions
+                        .insert(region, proxy::Proxy::Url(url.trim().to_string()));
                     Plan::ProxySet(config)
+                }
+                ProxyCmd::Import { region, file } => {
+                    proxy::check_region(&region)?;
+                    Plan::ProxyImport(region, file)
                 }
                 ProxyCmd::Remove { region } => {
                     let mut config = proxy::load();
@@ -653,6 +673,7 @@ fn run(cmd: Cmd) -> Result<Value> {
         Plan::CastStatus => client::cast_status(),
         Plan::CastCode => client::cast_code(),
         Plan::ProxySet(config) => client::proxy_set(config),
+        Plan::ProxyImport(region, file) => client::proxy_import(&region, &file),
         Plan::ProxyStatus => client::proxy_status(),
         Plan::Plugins(name) => {
             let registry = plugin::Registry::load()?;
