@@ -11,7 +11,7 @@ notes = [
   "Plays only from Japan: set a way out in Japan once with `tvctl proxy import jp <file>` (a VPN's WireGuard config for a Japanese server, e.g. Proton VPN) or `tvctl proxy set jp <url>`. Only TVer's hosts use it. Without it, or while it is down, `open`, `search` and `auth login tver` fail.",
   "Needs a TVer login (`tvctl auth login tver`; sign in with the TVer ID).",
   "URLs: `/episodes/<id>` plays that episode; `/series/<id>` plays the first episode listed on the series page. Episodes are available for a limited time (usually a week after broadcast).",
-  "Ads are not skipped. While `ad_showing` is true, seeking and speed are refused; `open --start` is applied after the ad (`pending`).",
+  "Ads are not skipped. While `ad_showing` is true, `state` is the ad's, `ad_remaining` gives its seconds left, `current_time` stays at the content position, play/pause act on the ad, and seeking and speed are refused; `open --start` is applied after the ad (`pending`).",
   "Status has `title` (episode), `series` and `episode_id`. There is no `next`/`previous`, subtitles, audio or quality control.",
   "Speeds: 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2. The page remembers mute and volume between episodes; `unmute` or `volume` changes them.",
 ]

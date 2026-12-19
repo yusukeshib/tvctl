@@ -68,6 +68,12 @@ window.__tvctl = (() => {
 
   const contentVideo = () => document.querySelector("video.vjs-tech");
   const adShowing = (p) => { try { return !!p.isInAdMode(); } catch (_) { return false; } };
+  // During an ad the content player stays paused at its position; the ad
+  // plays in its own video element in the ad module (`.strp-ad-player`).
+  const adVideo = () => {
+    const vs = [...document.querySelectorAll(".strp-ad-player video")].filter((v) => v.duration > 0);
+    return vs.find((v) => !v.paused) || vs[0] || null;
+  };
   const isLoaded = (p) => !!p && (adShowing(p) || (p.duration() > 0 && (contentVideo() || {}).readyState >= 1));
 
   function requirePlayer() {
@@ -77,6 +83,11 @@ window.__tvctl = (() => {
   }
 
   function stateOf(p) {
+    if (adShowing(p)) {
+      const a = adVideo();
+      if (!a) return "buffering";
+      return a.paused ? "paused" : a.readyState < 3 ? "buffering" : "playing";
+    }
     if (p.ended()) return "ended";
     if (p.paused()) return p.hasStarted() ? "paused" : "unstarted";
     const v = contentVideo();
@@ -121,20 +132,22 @@ window.__tvctl = (() => {
       const err = pageError();
       return { loaded: false, url: location.href, title: document.title, ...(err ? { error: err } : {}) };
     }
-    const v = contentVideo();
     const ad = adShowing(p);
+    const av = ad ? adVideo() : null;
     const out = {
       loaded: true,
       url: location.href,
       ...episodeInfo(),
       state: stateOf(p),
-      current_time: ad ? (v ? v.currentTime : null) : p.currentTime(),
-      duration: ad ? (v && v.duration > 0 ? v.duration : null) : p.duration(),
+      // The content position (where it resumes after the ad).
+      current_time: p.currentTime(),
+      duration: p.duration() > 0 ? p.duration() : null,
       volume: Math.round(p.volume() * 100),
       muted: !!p.muted(),
       playback_rate: p.playbackRate(),
       ad_showing: ad,
     };
+    if (av) out.ad_remaining = Math.max(0, Math.round(av.duration - av.currentTime));
     const err = pageError();
     if (err) out.error = err;
     if (pending) out.pending = pending;
@@ -198,6 +211,12 @@ window.__tvctl = (() => {
     await waitFor(() => pageError() || adShowing(player()) || player().currentTime() > t0 + 0.3, 15000);
     if (pageError()) throw new Error("TVer: " + pageError());
     p = player();
+    // An ad that starts paused (autoplay held back) is started like content.
+    if (!a.paused && adShowing(p)) {
+      await waitFor(() => adVideo(), 5000);
+      const av = adVideo();
+      if (av && av.paused) { try { await av.play(); } catch (_) {} }
+    }
     if (a.start != null) {
       if (adShowing(p)) defer({ seconds: a.start });
       else await seekTo(p, a.start);
@@ -232,13 +251,22 @@ window.__tvctl = (() => {
     if (a.action === "open") return open(a);
     if (a.action === "status") return status();
     const p = requirePlayer();
+    // Play and pause go to the ad's own video while an ad plays.
+    const playing = () => (adShowing(p) ? !!adVideo() && !adVideo().paused : !p.paused() && !p.ended());
+    const play = async () => {
+      const av = adShowing(p) && adVideo();
+      try { await (av ? av.play() : p.play()); } catch (_) {}
+      return settle("playing");
+    };
+    const pause = () => {
+      const av = adShowing(p) && adVideo();
+      if (av) av.pause(); else p.pause();
+      return settle("paused");
+    };
     switch (a.action) {
-      case "play": try { await p.play(); } catch (_) {} return settle("playing");
-      case "pause": p.pause(); return settle("paused");
-      case "toggle":
-        if (p.paused() || p.ended()) { try { await p.play(); } catch (_) {} return settle("playing"); }
-        p.pause();
-        return settle("paused");
+      case "play": return play();
+      case "pause": return pause();
+      case "toggle": return playing() ? pause() : play();
       case "seek": {
         refuseDuringAd(p, "seeking");
         const t = await seekTo(p, a.relative ? p.currentTime() + a.seconds : a.seconds);
