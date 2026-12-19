@@ -20,7 +20,7 @@ use crate::blackout;
 use crate::cdp::{CLOSED_EVENT, Cdp};
 use crate::duck;
 use crate::layout::{self, Rect};
-use crate::plugin::{LoginMode, Plugin};
+use crate::plugin::{AuthSite, LoginMode, Plugin};
 use crate::protocol::WindowOpts;
 use crate::proxy;
 
@@ -889,60 +889,8 @@ impl Backend {
             self.ensure_pac(false)?;
         }
         let inst = self.instance()?;
-        // A hidden target has no UI at all; Chrome allows it only in some debugging
-        // setups, so fall back to a minimized background window.
-        let created = inst
-            .cdp
-            .call(
-                "Target.createTarget",
-                json!({ "url": "about:blank", "hidden": true }),
-                None,
-                Duration::from_secs(10),
-            )
-            .or_else(|_| {
-                inst.cdp.call(
-                    "Target.createTarget",
-                    json!({
-                        "url": "about:blank",
-                        "newWindow": true,
-                        "background": true,
-                        "windowState": "minimized",
-                    }),
-                    None,
-                    Duration::from_secs(10),
-                )
-            })?;
-        let target_id = created["targetId"]
-            .as_str()
-            .context("no target id")?
-            .to_string();
+        let tab = hidden_tab(&inst, plugin)?;
         let result = (|| {
-            let attached = inst.cdp.call(
-                "Target.attachToTarget",
-                json!({ "targetId": target_id, "flatten": true }),
-                None,
-                Duration::from_secs(10),
-            )?;
-            let tab = ChromePlayer {
-                target_id: target_id.clone(),
-                session_id: attached["sessionId"]
-                    .as_str()
-                    .context("no session id")?
-                    .to_string(),
-                content: Mutex::new(Content {
-                    plugin: Arc::new(plugin.clone()),
-                    adapter_script: String::new(),
-                    generation: 0,
-                    last_status: Value::Null,
-                }),
-            };
-            // A hidden tab is never visible: keep timers and rendering running.
-            let _ = inst.cdp.call(
-                "Emulation.setFocusEmulationEnabled",
-                json!({ "enabled": true }),
-                Some(&tab.session_id),
-                Duration::from_secs(5),
-            );
             let expr = format!(
                 "(async (limit, kind) => {{\n{script}\n}})({limit}, {})",
                 json!(kind)
@@ -961,15 +909,54 @@ impl Backend {
             }
             bail!("search page kept redirecting")
         })();
-        let _ = inst.cdp.call(
-            "Target.closeTarget",
-            json!({ "targetId": target_id }),
-            None,
-            Duration::from_secs(5),
-        );
+        close_tab(&inst, &tab);
         self.shared.schedule_quit_if_unused();
         let results = result?;
         Ok(json!({ "service": plugin.name(), "query": query, "results": results }))
+    }
+
+    /// The sites of `plugin` whose login cookies are in the profile.
+    pub fn logged_in_sites(&self, plugin: &Plugin) -> Result<Vec<(String, AuthSite)>> {
+        let _busy = Busy::new(&self.shared);
+        let Some(auth_cfg) = plugin.manifest.auth.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let inst = self.instance()?;
+        let cookies = inst.cdp.call(
+            "Storage.getCookies",
+            json!({}),
+            None,
+            Duration::from_secs(10),
+        )?;
+        let list = cookies["cookies"].as_array().cloned().unwrap_or_default();
+        let mut out = Vec::new();
+        for (name, site) in auth_cfg.all_sites() {
+            if has_login_cookie(&list, &site)? {
+                out.push((name, site));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Loads `url` in a hidden tab and lets its scripts run for `linger`, so the
+    /// service sees the login in use (its web app refreshes its tokens), then
+    /// closes the tab. The player is untouched.
+    pub fn visit(&self, plugin: &Plugin, url: &str, linger: Duration) -> Result<()> {
+        let _busy = Busy::new(&self.shared);
+        if plugin.manifest.region.is_some() {
+            self.ensure_pac(false)?;
+        }
+        let inst = self.instance()?;
+        let tab = hidden_tab(&inst, plugin)?;
+        let result = (|| {
+            navigate(&inst, &tab, url)?;
+            wait_loaded(&inst, &tab)?;
+            std::thread::sleep(linger);
+            Ok(())
+        })();
+        close_tab(&inst, &tab);
+        self.shared.schedule_quit_if_unused();
+        result
     }
 
     fn respond(&self, inst: &Instance, player: &ChromePlayer, result: Value) -> Result<Value> {
@@ -997,6 +984,84 @@ impl Backend {
             "window": window,
         }))
     }
+}
+
+/// Opens an invisible tab for `plugin` (no window; the player is untouched).
+fn hidden_tab(inst: &Instance, plugin: &Plugin) -> Result<ChromePlayer> {
+    // A hidden target has no UI at all; Chrome allows it only in some debugging
+    // setups, so fall back to a minimized background window.
+    let created = inst
+        .cdp
+        .call(
+            "Target.createTarget",
+            json!({ "url": "about:blank", "hidden": true }),
+            None,
+            Duration::from_secs(10),
+        )
+        .or_else(|_| {
+            inst.cdp.call(
+                "Target.createTarget",
+                json!({
+                    "url": "about:blank",
+                    "newWindow": true,
+                    "background": true,
+                    "windowState": "minimized",
+                }),
+                None,
+                Duration::from_secs(10),
+            )
+        })?;
+    let target_id = created["targetId"]
+        .as_str()
+        .context("no target id")?
+        .to_string();
+    let tab = (|| -> Result<ChromePlayer> {
+        let attached = inst.cdp.call(
+            "Target.attachToTarget",
+            json!({ "targetId": target_id, "flatten": true }),
+            None,
+            Duration::from_secs(10),
+        )?;
+        let tab = ChromePlayer {
+            target_id: target_id.clone(),
+            session_id: attached["sessionId"]
+                .as_str()
+                .context("no session id")?
+                .to_string(),
+            content: Mutex::new(Content {
+                plugin: Arc::new(plugin.clone()),
+                adapter_script: String::new(),
+                generation: 0,
+                last_status: Value::Null,
+            }),
+        };
+        // A hidden tab is never visible: keep timers and rendering running.
+        let _ = inst.cdp.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({ "enabled": true }),
+            Some(&tab.session_id),
+            Duration::from_secs(5),
+        );
+        Ok(tab)
+    })();
+    if tab.is_err() {
+        let _ = inst.cdp.call(
+            "Target.closeTarget",
+            json!({ "targetId": target_id }),
+            None,
+            Duration::from_secs(5),
+        );
+    }
+    tab
+}
+
+fn close_tab(inst: &Instance, tab: &ChromePlayer) {
+    let _ = inst.cdp.call(
+        "Target.closeTarget",
+        json!({ "targetId": tab.target_id }),
+        None,
+        Duration::from_secs(5),
+    );
 }
 
 /// Loads the plugin's adapter into every new document of the window, so it

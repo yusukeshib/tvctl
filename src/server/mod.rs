@@ -57,6 +57,13 @@ const TUNNEL_IDLE: Duration = Duration::from_secs(5 * 60);
 /// How often unused tunnels are looked for and broken used ones restarted.
 const REAP_EVERY: Duration = Duration::from_secs(15);
 
+/// How often logins are looked at for `keep_logins_alive`.
+const KEEPALIVE_CHECK: Duration = Duration::from_secs(60 * 60);
+/// A logged-in site is visited when its last visit is at least this old.
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a visited page's scripts may run (they refresh the login's tokens).
+const KEEPALIVE_LINGER: Duration = Duration::from_secs(20);
+
 /// Marks a region as used by a request while alive.
 struct RegionUse {
     users: Arc<Mutex<BTreeMap<String, usize>>>,
@@ -303,6 +310,70 @@ impl Router {
             "log": client::log_path(),
             "player": self.chrome.summary(),
         })
+    }
+
+    /// Visits each logged-in site once a day in a hidden tab. Services end a
+    /// login whose session is not used for some weeks (Amazon and Crunchyroll
+    /// did, after 22 to 45 unused days, while services used meanwhile stayed
+    /// logged in); a visit lets the site use the login and renew the session.
+    /// Last visits are kept in `keepalive.json` across restarts. Skipped while
+    /// a player is open, so playback is never disturbed.
+    fn keep_logins_alive(&self) {
+        if self.chrome.has_player() {
+            return;
+        }
+        let path = crate::auth::data_dir().join("keepalive.json");
+        let mut visited: BTreeMap<String, u64> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        for plugin in self.registry.plugins() {
+            if plugin.manifest.auth.is_none() {
+                continue;
+            }
+            let sites = match self.chrome.logged_in_sites(plugin) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("keepalive: {}: {e:#}", plugin.name());
+                    continue;
+                }
+            };
+            for (site, auth) in sites {
+                let key = format!("{}/{site}", plugin.name());
+                if visited
+                    .get(&key)
+                    .is_some_and(|t| now.saturating_sub(*t) < KEEPALIVE_EVERY.as_secs())
+                {
+                    continue;
+                }
+                if self.chrome.has_player() {
+                    return;
+                }
+                let _use = self.use_region(plugin);
+                let result = self.require_proxy(plugin).and_then(|()| {
+                    self.chrome
+                        .visit(plugin, &auth.cookie_url, KEEPALIVE_LINGER)
+                        .map_err(err)
+                });
+                match result {
+                    Ok(()) => {
+                        eprintln!("keepalive: visited {key} ({})", auth.cookie_url);
+                        visited.insert(key, now);
+                        if let Err(e) = std::fs::write(
+                            &path,
+                            serde_json::to_vec_pretty(&visited).expect("serializable"),
+                        ) {
+                            eprintln!("keepalive: writing {}: {e}", path.display());
+                        }
+                    }
+                    Err(e) => eprintln!("keepalive: {key}: {e}"),
+                }
+            }
+        }
     }
 
     /// Marks `plugin`'s region (if any) as used until the result is dropped.
@@ -575,6 +646,15 @@ pub fn run() -> Result<()> {
         loop {
             std::thread::sleep(REAP_EVERY);
             reaper.reap_tunnels();
+        }
+    });
+    let keeper = router.clone();
+    std::thread::spawn(move || {
+        // A first look soon after the start catches up on missed days.
+        std::thread::sleep(Duration::from_secs(2 * 60));
+        loop {
+            keeper.keep_logins_alive();
+            std::thread::sleep(KEEPALIVE_CHECK);
         }
     });
     let duck_host = router.clone();

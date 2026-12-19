@@ -97,6 +97,9 @@ tvctl auth login netflix
 tvctl auth login crunchyroll
 tvctl auth login tver
 tvctl auth status
+# While the server runs, each logged-in site is opened once a day in a hidden
+# tab (not while a player is open), so a service does not end a login that
+# has gone unused for weeks. Last visits: keepalive.json in the data dir.
 tvctl plugins                        # services, domains, supported actions
 tvctl plugins netflix                # one service: URL examples, login, notes
 
