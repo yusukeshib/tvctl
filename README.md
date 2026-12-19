@@ -146,7 +146,17 @@ needs Japan). Give tvctl a way out in that country once, with either:
   key, is kept in the login keychain (item `tvctl`, account
   `wireguard-<region>`); the file can be deleted afterwards. Host names are
   resolved by the VPN's DNS server inside the tunnel. `proxy status` shows the
-  tunnel (`handshake`, byte counts, `error`).
+  tunnel (`state`, `handshake`, byte counts, `error`).
+
+  The tunnel runs only while it is used: `open`, `search` or `auth login` of
+  a service that needs it starts it (waiting up to 15 seconds for the
+  handshake), and it stops after 5 minutes with no player, request or
+  connection of that service (`state: stopped` is not an error). A broken
+  tunnel (for example after the Mac slept) is restarted by the next such
+  command, or at once while a player of the service is open. So two Macs can
+  share one WireGuard config as long as they do not watch at the same time; a
+  VPN server keeps one session per key, and two tunnels with the same key take
+  it from each other.
 - `tvctl proxy set <region> <url>`: any proxy in that country.
 
 The setting is saved (`proxy.json` in the data directory); tvctl's Chrome
@@ -158,9 +168,9 @@ is down, they fail instead of connecting from your real location.
 - URLs: `socks5://host:port` (DNS is resolved by the proxy), `http://host:port`
   or `https://host:port`, without a user or password (Chrome cannot send them
   from a PAC script).
-- `open`, `search` and `auth login` of such a service fail at once when its
-  region has no proxy, the proxy does not accept connections, or its tunnel
-  has no WireGuard handshake.
+- `open`, `search` and `auth login` of such a service fail when its region
+  has no proxy, the proxy does not accept connections, or its tunnel gets no
+  WireGuard handshake within 15 seconds.
 - Chrome reads proxy settings when it starts. After `proxy set`, `import` or `remove`,
   `proxy status` shows `chrome_uses_current: false` until it restarts: the next
   `open` of a regional service restarts it (closing the player), and `search`

@@ -151,9 +151,18 @@ fn wireguard_import() {
     let saved = std::fs::read_to_string(env.data.join("proxy.json")).unwrap();
     assert!(!saved.contains(key), "{saved}");
 
-    // With a server: the tunnel listens on the saved port; importing again
+    // With a server: the tunnel does not run until it is used (here, by a
+    // new import); then it listens on the saved port, and importing again
     // keeps the port.
     run(&["server", "up"]);
+    let s = run(&["proxy", "status"]);
+    let jp = &s["regions"]["jp"];
+    assert_eq!(jp["tunnel"]["state"], "stopped", "{s}");
+    assert!(
+        jp["error"].is_null(),
+        "a stopped tunnel is not an error: {s}"
+    );
+    run(&["proxy", "import", "jp", file.to_str().unwrap()]);
     // The tunnel starts in the background (the keychain may ask first).
     let running = || {
         let mut s = Value::Null;
@@ -166,6 +175,7 @@ fn wireguard_import() {
     let s = running();
     let jp = &s["regions"]["jp"];
     assert_eq!(jp["reachable"], true, "{s}");
+    assert_eq!(jp["tunnel"]["state"], "running", "{s}");
     assert_eq!(jp["tunnel"]["handshake"], false, "{s}");
     assert_eq!(
         format!("socks5://{}", jp["tunnel"]["listen"].as_str().unwrap()),
