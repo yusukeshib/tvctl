@@ -16,6 +16,12 @@ macOS only for now.
 cargo install tvctl        # or, from a checkout: cargo install --path .
 ```
 
+A `cargo install`ed binary has an ad-hoc signature, so macOS asks again for
+keychain access after every update. With a code signing certificate,
+`scripts/install-signed.sh [ssh-host ...]` installs from main, signs tvctl
+with a fixed identifier (asked once, then never again), restarts the local
+server and copies the signed binary to the given Macs.
+
 ## Shell integration
 
 Add this to `~/.zshrc`, after `compinit`:
