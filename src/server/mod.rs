@@ -4,9 +4,11 @@
 
 mod chrome;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -26,8 +28,14 @@ struct Router {
     duck: duck::Duck,
     cast: cast::Cast,
     proxy: Mutex<proxy::Config>,
-    /// WireGuard tunnels of the regions that use them.
-    tunnels: Arc<Mutex<std::collections::BTreeMap<String, Tunnel>>>,
+    /// WireGuard tunnels of the regions that use them. A tunnel runs only
+    /// while its region is used (see `ensure_tunnel` and `reap_tunnels`), so
+    /// two machines with the same WireGuard config do not take the VPN
+    /// server's session from each other while only one of them watches.
+    tunnels: Arc<Mutex<BTreeMap<String, Tunnel>>>,
+    /// Requests in progress per region (`open`, `search`, `auth login`), so a
+    /// tunnel is not stopped under them.
+    region_users: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
 /// A region's WireGuard tunnel.
@@ -37,6 +45,34 @@ struct Tunnel {
     /// Which start this is, so a late result of a replaced start is dropped.
     generation: u64,
     state: TunnelState,
+    /// Since when nothing has used it.
+    idle_since: Option<Instant>,
+}
+
+/// How long a request waits for its region's tunnel to start and handshake.
+const TUNNEL_WAIT: Duration = Duration::from_secs(15);
+/// A tunnel unused for this long (no player of its region, no request, no
+/// connection) is stopped.
+const TUNNEL_IDLE: Duration = Duration::from_secs(5 * 60);
+/// How often unused tunnels are looked for and broken used ones restarted.
+const REAP_EVERY: Duration = Duration::from_secs(15);
+
+/// Marks a region as used by a request while alive.
+struct RegionUse {
+    users: Arc<Mutex<BTreeMap<String, usize>>>,
+    region: String,
+}
+
+impl Drop for RegionUse {
+    fn drop(&mut self) {
+        let mut users = self.users.lock().unwrap();
+        if let Some(n) = users.get_mut(&self.region) {
+            *n -= 1;
+            if *n == 0 {
+                users.remove(&self.region);
+            }
+        }
+    }
 }
 
 enum TunnelState {
@@ -82,6 +118,7 @@ impl cast::Host for Router {
             .registry
             .for_url(url)
             .map_err(|e| HostError::Failed(err(e)))?;
+        let _use = self.use_region(plugin);
         self.require_proxy(plugin).map_err(HostError::Failed)?;
         let action = json!({
             "action": "open",
@@ -152,6 +189,7 @@ impl Router {
                 window,
             } => {
                 let (plugin, url) = self.registry.for_url(&url).map_err(err)?;
+                let _use = self.use_region(plugin);
                 self.require_proxy(plugin)?;
                 let action = json!({
                     "action": "open",
@@ -172,6 +210,8 @@ impl Router {
             Request::Eval { script } => self.chrome.eval(&script).map_err(err),
             Request::AuthLogin { service, site } => {
                 let plugin = self.auth_plugin(&service)?;
+                // Held until the user is done logging in.
+                let _use = self.use_region(plugin);
                 self.require_proxy(plugin)?;
                 self.chrome.login(plugin, site.as_deref()).map_err(err)
             }
@@ -198,7 +238,10 @@ impl Router {
             Request::CastStatus => Ok(self.cast.status()),
             Request::CastCode => self.cast.tv_code(),
             Request::Proxy { config } => {
-                self.set_proxy(config);
+                // Start a newly imported tunnel now, so `proxy import` shows
+                // whether it works (and macOS asks for the keychain now);
+                // unused, it stops after TUNNEL_IDLE.
+                self.set_proxy(config, true);
                 Ok(self.proxy_status())
             }
             Request::ProxyStatus => Ok(self.proxy_status()),
@@ -213,6 +256,7 @@ impl Router {
                     .registry
                     .get(&service)
                     .ok_or_else(|| format!("no plugin named {service:?}"))?;
+                let _use = self.use_region(plugin);
                 self.require_proxy(plugin)?;
                 self.chrome
                     .search(plugin, &query, kind.as_deref(), site.as_deref(), limit)
@@ -261,94 +305,187 @@ impl Router {
         })
     }
 
-    /// Fails unless `plugin`'s region (if any) has a reachable proxy (for a
-    /// WireGuard region, a running tunnel without errors).
+    /// Marks `plugin`'s region (if any) as used until the result is dropped.
+    fn use_region(&self, plugin: &Plugin) -> Option<RegionUse> {
+        let region = plugin.manifest.region.clone()?;
+        *self
+            .region_users
+            .lock()
+            .unwrap()
+            .entry(region.clone())
+            .or_default() += 1;
+        Some(RegionUse {
+            users: self.region_users.clone(),
+            region,
+        })
+    }
+
+    /// Fails unless `plugin`'s region (if any) has a reachable proxy. A
+    /// WireGuard region's tunnel is started (or restarted when broken, e.g.
+    /// after the Mac slept) and waited for until its handshake is done.
     fn require_proxy(&self, plugin: &Plugin) -> Result<(), String> {
         let config = self.proxy.lock().unwrap().clone();
         if let Some(region) = plugin.manifest.region.as_deref()
-            && config
-                .regions
-                .get(region)
-                .and_then(|p| p.wireguard())
-                .is_some()
+            && let Some(wg) = config.regions.get(region).and_then(|p| p.wireguard())
         {
-            // Retries a tunnel that could not start (e.g. offline then).
-            self.sync_tunnels(&config);
-            let tunnels = self.tunnels.lock().unwrap();
-            match tunnels.get(region).map(|t| &t.state) {
-                Some(TunnelState::Running(t)) => {
-                    if let Some(e) = t.status()["error"].as_str() {
-                        return Err(format!("the {region} WireGuard tunnel: {e}"));
-                    }
-                }
-                Some(TunnelState::Starting) => {
-                    return Err(format!("the {region} WireGuard tunnel: {STARTING}"));
-                }
-                Some(TunnelState::Failed(e)) => {
-                    return Err(format!("the {region} WireGuard tunnel: {e}"));
-                }
-                None => return Err(format!("the {region} WireGuard tunnel is not running")),
-            }
+            self.ensure_tunnel(region, (wg.port, wg.id))?;
         }
         proxy::require(plugin, &config).map_err(err)
     }
 
-    fn set_proxy(&self, config: proxy::Config) {
-        self.sync_tunnels(&config);
+    /// Starts `region`'s tunnel unless it runs without errors, and waits up
+    /// to TUNNEL_WAIT for its handshake.
+    fn ensure_tunnel(&self, region: &str, key: (u16, u64)) -> Result<(), String> {
+        {
+            let mut tunnels = self.tunnels.lock().unwrap();
+            let healthy = tunnels.get(region).is_some_and(|t| {
+                t.key == key
+                    && match &t.state {
+                        TunnelState::Starting => true,
+                        TunnelState::Running(t) => t.status()["error"].is_null(),
+                        TunnelState::Failed(_) => false,
+                    }
+            });
+            if !healthy {
+                self.start_tunnel_locked(&mut tunnels, region, key);
+            }
+        }
+        let deadline = Instant::now() + TUNNEL_WAIT;
+        loop {
+            let last = {
+                let tunnels = self.tunnels.lock().unwrap();
+                match tunnels.get(region).map(|t| &t.state) {
+                    Some(TunnelState::Running(t)) => {
+                        let s = t.status();
+                        if s["handshake"] == json!(true) && s["error"].is_null() {
+                            return Ok(());
+                        }
+                        s["error"]
+                            .as_str()
+                            .unwrap_or("no WireGuard handshake with the server yet")
+                            .to_string()
+                    }
+                    Some(TunnelState::Starting) => STARTING.to_string(),
+                    Some(TunnelState::Failed(e)) => {
+                        return Err(format!("the {region} WireGuard tunnel: {e}"));
+                    }
+                    None => "it was stopped".to_string(),
+                }
+            };
+            if Instant::now() >= deadline {
+                return Err(format!("the {region} WireGuard tunnel: {last}"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Starts (or restarts) `region`'s tunnel. It starts on its own thread:
+    /// reading the config from the keychain can wait for the user to allow it
+    /// (macOS asks again after tvctl is rebuilt or updated), and the lock may
+    /// not be held for that.
+    fn start_tunnel_locked(
+        &self,
+        tunnels: &mut BTreeMap<String, Tunnel>,
+        region: &str,
+        key: (u16, u64),
+    ) {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // Stop the old tunnel first: the new one takes its port.
+        tunnels.remove(region);
+        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        tunnels.insert(
+            region.to_string(),
+            Tunnel {
+                key,
+                generation,
+                state: TunnelState::Starting,
+                idle_since: None,
+            },
+        );
+        let (all, region, port) = (self.tunnels.clone(), region.to_string(), key.0);
+        std::thread::spawn(move || {
+            let state = match start_tunnel(&region, port) {
+                Ok(t) => TunnelState::Running(t),
+                Err(e) => {
+                    eprintln!("the {region} WireGuard tunnel did not start: {e}");
+                    TunnelState::Failed(e)
+                }
+            };
+            let mut all = all.lock().unwrap();
+            if let Some(t) = all.get_mut(&region)
+                && t.generation == generation
+            {
+                t.state = state;
+            }
+        });
+    }
+
+    /// Applies `config`: stops tunnels of regions that no longer use WireGuard
+    /// or whose import or port changed. With `start`, starts the tunnels of
+    /// WireGuard regions that have none (a new import); otherwise tunnels
+    /// start when their region is used.
+    fn set_proxy(&self, config: proxy::Config, start: bool) {
+        {
+            let mut tunnels = self.tunnels.lock().unwrap();
+            let wanted: BTreeMap<&String, (u16, u64)> = config
+                .regions
+                .iter()
+                .filter_map(|(r, p)| p.wireguard().map(|wg| (r, (wg.port, wg.id))))
+                .collect();
+            tunnels.retain(|r, t| wanted.get(r) == Some(&t.key));
+            if start {
+                for (region, key) in wanted {
+                    if !tunnels.contains_key(region) {
+                        self.start_tunnel_locked(&mut tunnels, region, key);
+                    }
+                }
+            }
+        }
         self.chrome
             .set_pac(proxy::pac(self.registry.plugins(), &config));
         *self.proxy.lock().unwrap() = config;
     }
 
-    /// Runs a tunnel for each WireGuard region of `config`, restarting those
-    /// whose import or port changed and retrying those that could not start;
-    /// stops the rest. Tunnels start on their own thread: reading the config
-    /// from the keychain can wait for the user to allow it (macOS asks again
-    /// after tvctl is rebuilt or updated), and nothing else may wait for that.
-    fn sync_tunnels(&self, config: &proxy::Config) {
-        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    /// Stops tunnels unused for TUNNEL_IDLE, and restarts a broken tunnel
+    /// while its region is used (e.g. the handshake was lost while the Mac
+    /// slept with a player open).
+    fn reap_tunnels(&self) {
+        let player_region = self
+            .chrome
+            .current()
+            .and_then(|(_, p)| self.registry.get(&p)?.manifest.region.clone());
+        let users = self.region_users.lock().unwrap().clone();
         let mut tunnels = self.tunnels.lock().unwrap();
-        let wanted: std::collections::BTreeMap<&String, &proxy::WireGuard> = config
-            .regions
-            .iter()
-            .filter_map(|(r, p)| Some((r, p.wireguard()?)))
-            .collect();
-        tunnels.retain(|r, _| wanted.contains_key(r));
-        for (region, wg) in wanted {
-            let key = (wg.port, wg.id);
-            if tunnels
-                .get(region)
-                .is_some_and(|t| t.key == key && !matches!(t.state, TunnelState::Failed(_)))
-            {
-                continue;
-            }
-            // Stop the old tunnel first: the new one takes its port.
-            tunnels.remove(region);
-            let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            tunnels.insert(
-                region.clone(),
-                Tunnel {
-                    key,
-                    generation,
-                    state: TunnelState::Starting,
-                },
-            );
-            let (all, region, port) = (self.tunnels.clone(), region.clone(), wg.port);
-            std::thread::spawn(move || {
-                let state = match start_tunnel(&region, port) {
-                    Ok(t) => TunnelState::Running(t),
-                    Err(e) => {
-                        eprintln!("the {region} WireGuard tunnel did not start: {e}");
-                        TunnelState::Failed(e)
-                    }
-                };
-                let mut all = all.lock().unwrap();
-                if let Some(t) = all.get_mut(&region)
-                    && t.generation == generation
-                {
-                    t.state = state;
+        let mut restart = Vec::new();
+        tunnels.retain(|region, t| {
+            let used =
+                player_region.as_deref() == Some(region.as_str()) || users.contains_key(region);
+            let (busy, broken) = match &t.state {
+                TunnelState::Starting => (true, false),
+                TunnelState::Running(tunnel) => {
+                    let s = tunnel.status();
+                    let connections = s["connections"].as_u64().unwrap_or(0);
+                    (used || connections > 0, used && !s["error"].is_null())
                 }
-            });
+                TunnelState::Failed(_) => (used, used),
+            };
+            if broken {
+                restart.push((region.clone(), t.key));
+            }
+            if busy {
+                t.idle_since = None;
+                return true;
+            }
+            let since = *t.idle_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < TUNNEL_IDLE {
+                return true;
+            }
+            eprintln!("the {region} WireGuard tunnel stopped: unused");
+            false
+        });
+        for (region, key) in restart {
+            eprintln!("the {region} WireGuard tunnel is broken while in use; restarting it");
+            self.start_tunnel_locked(&mut tunnels, &region, key);
         }
     }
 
@@ -356,13 +493,34 @@ impl Router {
         let config = self.proxy.lock().unwrap().clone();
         let mut v = proxy::status(self.registry.plugins(), &config);
         v["server_running"] = json!(true);
-        for (region, t) in self.tunnels.lock().unwrap().iter() {
+        let tunnels = self.tunnels.lock().unwrap();
+        for (region, p) in &config.regions {
+            if p.wireguard().is_none() {
+                continue;
+            }
             let r = &mut v["regions"][region];
-            let tunnel = match &t.state {
+            let Some(t) = tunnels.get(region) else {
+                // Not an error: it starts when a service that needs it is used.
+                if let Some(o) = r.as_object_mut() {
+                    o.remove("error");
+                }
+                r["reachable"] = json!(false);
+                r["tunnel"] = json!({
+                    "state": "stopped",
+                    "note": "starts when a service that needs it is used, and stops after 5 minutes unused",
+                });
+                continue;
+            };
+            let mut tunnel = match &t.state {
                 TunnelState::Running(t) => t.status(),
                 TunnelState::Starting => json!({ "error": STARTING }),
                 TunnelState::Failed(e) => json!({ "error": e }),
             };
+            tunnel["state"] = json!(match &t.state {
+                TunnelState::Running(_) => "running",
+                TunnelState::Starting => "starting",
+                TunnelState::Failed(_) => "failed",
+            });
             if let Some(e) = tunnel["error"].as_str() {
                 r["reachable"] = json!(false);
                 r["error"] = json!(e);
@@ -408,8 +566,17 @@ pub fn run() -> Result<()> {
         cast: cast::Cast::new(cast::load()),
         proxy: Mutex::default(),
         tunnels: Arc::default(),
+        region_users: Arc::default(),
     });
-    router.set_proxy(proxy::load());
+    // Tunnels start when their region is first used.
+    router.set_proxy(proxy::load(), false);
+    let reaper = router.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(REAP_EVERY);
+            reaper.reap_tunnels();
+        }
+    });
     let duck_host = router.clone();
     std::thread::spawn(move || duck::run(&duck_host.duck, &*duck_host));
     let cast_host = router.clone();
