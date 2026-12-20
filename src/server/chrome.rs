@@ -321,8 +321,15 @@ impl Backend {
                  (`tvctl close`) so Chrome restarts with them"
             );
         }
+        self.restart(&inst)?;
+        Ok(())
+    }
+
+    /// Quits `inst` (forgetting its player) and starts Chrome anew. A Chrome
+    /// that does not quit on `Browser.close` is killed.
+    fn restart(&self, inst: &Arc<Instance>) -> Result<Arc<Instance>> {
         let mut guard = self.shared.instance.lock().unwrap();
-        if guard.as_ref().is_some_and(|i| Arc::ptr_eq(i, &inst)) {
+        if guard.as_ref().is_some_and(|i| Arc::ptr_eq(i, inst)) {
             *guard = None;
         }
         *inst.player.lock().unwrap() = None;
@@ -330,10 +337,25 @@ impl Backend {
             .cdp
             .call("Browser.close", json!({}), None, Duration::from_secs(5));
         // Keep the instance lock until Chrome is gone (see `quit_if_idle`).
-        wait_profile_unlocked(&inst.profile)?;
+        if wait_profile_unlocked(&inst.profile).is_err() {
+            if let Some(pid) = browser_pid() {
+                eprintln!("chrome: Chrome (pid {pid}) did not quit; killing it");
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            }
+            // A killed Chrome leaves its lock behind; it is stale once the pid is gone.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while browser_pid().is_some_and(pid_alive) {
+                if Instant::now() > deadline {
+                    bail!("Chrome on {} does not quit", inst.profile.display());
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+                let _ = std::fs::remove_file(inst.profile.join(f));
+            }
+        }
         drop(guard);
-        self.instance()?;
-        Ok(())
+        self.instance()
     }
 
     /// Returns the running Chrome, launching (or reattaching to) it if needed.
@@ -468,9 +490,33 @@ impl Backend {
         self.player(None).is_ok()
     }
 
-    /// Opens a new Chrome window for `url` and returns its page target id.
-    /// Callers hold `open_lock`.
-    fn new_window(&self, inst: &Instance, url: &str, app: bool) -> Result<String> {
+    /// Opens a new Chrome window for `url` and returns the Chrome it opened in
+    /// with its page target id. Callers hold `open_lock`.
+    ///
+    /// The window is opened by starting Chrome again on the profile, which
+    /// hands the URL to the running Chrome. A running Chrome has been seen to
+    /// take the URL and open nothing (until restarted), so when no window
+    /// appears, the state is logged and, unless a player would be lost, Chrome
+    /// is restarted and the window opened once more.
+    fn new_window(
+        &self,
+        inst: Arc<Instance>,
+        url: &str,
+        app: bool,
+    ) -> Result<(Arc<Instance>, String)> {
+        match self.try_new_window(&inst, url, app) {
+            Ok(target) => Ok((inst, target)),
+            Err(e) if inst.player().is_none() && !inst.cdp.is_closed() => {
+                eprintln!("chrome: {e:#}; restarting Chrome and trying again");
+                let inst = self.restart(&inst)?;
+                let target = self.try_new_window(&inst, url, app)?;
+                Ok((inst, target))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn try_new_window(&self, inst: &Instance, url: &str, app: bool) -> Result<String> {
         let events = inst.cdp.subscribe();
         let window_arg = if app {
             format!("--app={url}")
@@ -481,8 +527,8 @@ impl Backend {
         if !app {
             args.push(url);
         }
-        spawn_chrome(&inst.chrome, &inst.profile, &args).map(reap)?;
-        wait_event(&events, Duration::from_secs(15), |ev| {
+        let mut relay = spawn_chrome(&inst.chrome, &inst.profile, &args)?;
+        let created = wait_event(&events, Duration::from_secs(15), |ev| {
             (ev["method"] == "Target.targetCreated" && ev["params"]["targetInfo"]["type"] == "page")
                 .then(|| {
                     ev["params"]["targetInfo"]["targetId"]
@@ -490,8 +536,12 @@ impl Backend {
                         .map(String::from)
                 })
                 .flatten()
-        })
-        .context("Chrome did not open a window")
+        });
+        if created.is_err() {
+            log_no_window(inst, &mut relay);
+        }
+        reap(relay);
+        created.context("Chrome did not open a window")
     }
 
     /// Shows `action.url` in the player window (created if there is none),
@@ -532,7 +582,7 @@ impl Backend {
         if plugin.manifest.region.is_some() {
             self.ensure_pac(true)?;
         }
-        let inst = self.instance()?;
+        let mut inst = self.instance()?;
         let url = action["url"].as_str().unwrap_or_default().to_string();
         let plugin = Arc::new(plugin.clone());
         let player = match inst.player() {
@@ -557,7 +607,9 @@ impl Backend {
                 player
             }
             None => {
-                let player = self.create_window(&inst, generation, plugin, &url)?;
+                // Chrome may have been restarted to open the window.
+                let player;
+                (inst, player) = self.create_window(inst, generation, plugin, &url)?;
                 let mut initial = opts.clone();
                 let last = *self.last_frame.lock().unwrap();
                 if !initial.changes_geometry()
@@ -595,15 +647,17 @@ impl Backend {
         self.respond(&inst, &player, result)
     }
 
-    /// Opens the player window at `url` and makes it the player.
+    /// Opens the player window at `url` and makes it the player. Returns the
+    /// Chrome it opened in (see `new_window`) with the player.
     fn create_window(
         &self,
-        inst: &Instance,
+        inst: Arc<Instance>,
         generation: u64,
         plugin: Arc<Plugin>,
         url: &str,
-    ) -> Result<Arc<ChromePlayer>> {
-        let target_id = self.new_window(inst, url, true)?;
+    ) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
+        let (inst_arc, target_id) = self.new_window(inst, url, true)?;
+        let inst = &*inst_arc;
         let attached = inst.cdp.call(
             "Target.attachToTarget",
             json!({ "targetId": target_id, "flatten": true }),
@@ -655,7 +709,7 @@ impl Backend {
             }),
         });
         *inst.player.lock().unwrap() = Some(player.clone());
-        Ok(player)
+        Ok((inst_arc, player))
     }
 
     /// Holds the open lock for operations on content `expect`, so the check and
@@ -786,11 +840,12 @@ impl Backend {
             self.ensure_pac(false)?;
         }
         let inst = self.instance()?;
-        let events = inst.cdp.subscribe();
-        let target = {
+        let (inst, target) = {
             let _open = self.open_lock.lock().unwrap();
-            self.new_window(&inst, &login_url, false)?
+            self.new_window(inst, &login_url, false)?
         };
+        // The user closes the window much later than this subscription.
+        let events = inst.cdp.subscribe();
         let _ = wait_event(&events, Duration::from_secs(30 * 60), |ev| {
             let closed = ev["method"] == CLOSED_EVENT
                 || (ev["method"] == "Target.targetDestroyed"
@@ -1136,6 +1191,56 @@ fn spawn_chrome(chrome: &Path, profile: &Path, args: &[&str]) -> Result<std::pro
         .process_group(0)
         .spawn()
         .context("starting Chrome")
+}
+
+/// Logs what Chrome shows when a window it was asked for did not appear, to
+/// find out why next time: the targets it has, and how the process that
+/// handed it the URL ended.
+fn log_no_window(inst: &Instance, relay: &mut std::process::Child) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let relay = match relay.try_wait() {
+        Ok(Some(status)) => status.to_string(),
+        Ok(None) => "still running".to_string(),
+        Err(e) => format!("unknown ({e})"),
+    };
+    let targets = match inst
+        .cdp
+        .call("Target.getTargets", json!({}), None, Duration::from_secs(5))
+    {
+        Ok(v) => v["targetInfos"]
+            .as_array()
+            .map(|ts| {
+                ts.iter()
+                    .map(|t| {
+                        format!(
+                            "{}:{}",
+                            t["type"].as_str().unwrap_or("?"),
+                            t["url"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default(),
+        Err(e) => format!("unavailable ({e:#})"),
+    };
+    eprintln!(
+        "chrome: no window appeared (unix time {secs}, Chrome pid {:?}); \
+         the relaying Chrome: {relay}; targets: [{targets}]",
+        browser_pid()
+    );
+}
+
+/// Whether a process with `pid` exists.
+fn pid_alive(pid: i32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Collects a Chrome process's exit status in the background (no zombies).
