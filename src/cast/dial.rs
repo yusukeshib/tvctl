@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,15 +24,53 @@ const CHECK_INTERFACES_EVERY: Duration = Duration::from_secs(5);
 /// How long a check waits for its own multicast search.
 const PROBE_WAIT: Duration = Duration::from_secs(2);
 /// How often the running receiver checks that its own multicast search still
-/// arrives. A long-running SSDP socket can stop receiving multicast (seen on
-/// macOS after half an hour: unicast still arrives, a fresh socket in another
-/// process receives the same searches, and nothing is logged).
+/// arrives. A long-running process can stop receiving multicast on macOS:
+/// unicast still arrives, new sockets in the same process receive nothing
+/// either, while a new process on the same network receives the same searches
+/// (seen after half an hour, and after a day). So SSDP runs in a process of its
+/// own (`tvctl __ssdp`), which the server replaces when it stops receiving.
 const PROBE_EVERY: Duration = Duration::from_secs(30);
 /// Header that marks a check's own search.
 const PROBE_HEADER: &str = "X-TVCTL-PROBE";
+/// How long the server waits before starting another SSDP process after a new
+/// one did not receive multicast either; doubled up to `SSDP_RETRY_MAX`.
+const SSDP_RETRY_FIRST: Duration = Duration::from_secs(30);
+const SSDP_RETRY_MAX: Duration = Duration::from_secs(600);
 
-/// Why phones cannot find the receiver when macOS drops its multicast.
+/// Why phones cannot find the receiver when macOS drops its multicast from the
+/// start.
 pub const LOCAL_NETWORK_BLOCKED: &str = "macOS is blocking tvctl from the local network, so phones cannot find this Mac. In System Settings > Privacy & Security > Local Network, allow the app tvctl was started from (for example Terminal), then start the server again (tvctl server down; tvctl server up)";
+
+/// Why phones cannot find the receiver when multicast stopped arriving while it
+/// ran and a new SSDP process does not receive it either.
+pub const MULTICAST_LOST: &str = "phones cannot find this Mac: SSDP multicast stopped arriving, also in a new process; tvctl keeps retrying (meanwhile `tvctl cast code` links a device by code)";
+
+/// What the SSDP process reports to the server, one line each on its stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SsdpState {
+    /// Its own multicast search arrived; it answers searches.
+    Ready,
+    /// Its own multicast search did not arrive at start; it exits.
+    Blocked,
+    /// Multicast stopped arriving, also on a new socket; it exits.
+    Lost,
+}
+
+impl SsdpState {
+    fn as_str(self) -> &'static str {
+        match self {
+            SsdpState::Ready => "ready",
+            SsdpState::Blocked => "blocked",
+            SsdpState::Lost => "lost",
+        }
+    }
+
+    fn parse(line: &str) -> Option<SsdpState> {
+        [SsdpState::Ready, SsdpState::Blocked, SsdpState::Lost]
+            .into_iter()
+            .find(|s| s.as_str() == line.trim())
+    }
+}
 
 /// Handles `POST /apps/YouTube` with the request body.
 pub type LaunchFn = Box<dyn Fn(&str) -> Result<()> + Send + Sync>;
@@ -50,41 +90,66 @@ pub struct Device {
     pub stop: StopFn,
 }
 
-/// The running DIAL receiver: HTTP server and SSDP responder.
+/// The running DIAL receiver: HTTP server, and the SSDP responder in its own
+/// process (replaced when it stops receiving multicast).
 pub struct Dial {
     stop: Arc<AtomicBool>,
     port: u16,
     /// Why phones cannot find the receiver right now, if they cannot.
     discovery_error: Arc<Mutex<Option<String>>>,
+    /// The SSDP process running now.
+    ssdp: Arc<Mutex<Option<Child>>>,
 }
 
 impl Dial {
     pub fn start(device: Arc<Device>) -> Result<Dial> {
         let listener = TcpListener::bind("0.0.0.0:0").context("starting the DIAL HTTP server")?;
         let port = listener.local_addr()?.port();
-        let addrs = interface_addrs();
-        let ssdp = ssdp_socket(&addrs).context(
-            "listening for SSDP on UDP port 1900 (is another program using it exclusively?)",
-        )?;
-        if !addrs.is_empty() && !receives_own_multicast(&ssdp, &addrs)? {
-            anyhow::bail!(LOCAL_NETWORK_BLOCKED);
+        // Constant for this run, also across SSDP processes, so senders keep
+        // the description they fetched.
+        let boot_id = boot_id();
+        let program = std::env::current_exe()?;
+        let (mut child, mut out) = spawn_ssdp(&program, &device.uuid, port, boot_id)?;
+        match read_state(&mut out) {
+            Some(SsdpState::Ready) => {}
+            state => {
+                end(&mut child);
+                if state == Some(SsdpState::Blocked) {
+                    anyhow::bail!(LOCAL_NETWORK_BLOCKED);
+                }
+                anyhow::bail!(
+                    "the SSDP process ended before it was ready (is another program using UDP port 1900 exclusively?); see {}",
+                    crate::client::log_path().display()
+                );
+            }
         }
         let stop = Arc::new(AtomicBool::new(false));
         let discovery_error = Arc::new(Mutex::new(None));
+        let ssdp = Arc::new(Mutex::new(Some(child)));
         {
             let device = device.clone();
             let stop = stop.clone();
             std::thread::spawn(move || serve_http(listener, &device, &stop));
         }
         {
-            let stop = stop.clone();
-            let error = discovery_error.clone();
-            std::thread::spawn(move || serve_ssdp(ssdp, addrs, &device, port, &stop, &error));
+            let supervisor = Supervisor {
+                program,
+                uuid: device.uuid.clone(),
+                port,
+                boot_id,
+                retry_first: SSDP_RETRY_FIRST,
+                retry_max: SSDP_RETRY_MAX,
+                current: ssdp.clone(),
+                stop: stop.clone(),
+                discovery_error: discovery_error.clone(),
+            };
+            std::thread::spawn(move || supervisor.run(out));
         }
         Ok(Dial {
             stop,
             port,
             discovery_error,
+            ssdp,
         })
     }
 
@@ -93,7 +158,7 @@ impl Dial {
     }
 
     /// Why phones cannot find the receiver right now (its own multicast
-    /// search stopped arriving even on a new socket), if they cannot.
+    /// search stopped arriving, also in a new SSDP process), if they cannot.
     pub fn discovery_error(&self) -> Option<String> {
         self.discovery_error.lock().unwrap().clone()
     }
@@ -102,12 +167,212 @@ impl Dial {
 impl Drop for Dial {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Its byebye goes out when it sees its stdin close; ending it also
+        // ends the supervisor's read.
+        if let Some(mut child) = self.ssdp.lock().unwrap().take() {
+            drop(child.stdin.take());
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            end(&mut child);
+        }
         // Unblock accept().
         let _ = TcpStream::connect_timeout(
             &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)),
             Duration::from_millis(200),
         );
     }
+}
+
+// ---------- SSDP process (server side) ----------
+
+/// Starts `<program> __ssdp` (`program` is tvctl). Its stdin stays open while
+/// the server wants it (it exits when that closes, also when the server dies);
+/// its stdout carries `SsdpState` lines; its stderr goes to the server log.
+fn spawn_ssdp(
+    program: &Path,
+    uuid: &str,
+    port: u16,
+    boot_id: u32,
+) -> Result<(Child, BufReader<ChildStdout>)> {
+    let mut child = Command::new(program)
+        .args(["__ssdp", "--uuid", uuid])
+        .args([
+            "--port",
+            &port.to_string(),
+            "--boot-id",
+            &boot_id.to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .context("starting the SSDP process")?;
+    let out = BufReader::new(child.stdout.take().expect("piped stdout"));
+    Ok((child, out))
+}
+
+/// The next state the SSDP process reports, or None once it has ended.
+fn read_state(out: &mut BufReader<ChildStdout>) -> Option<SsdpState> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match out.read_line(&mut line) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {
+                if let Some(state) = SsdpState::parse(&line) {
+                    return Some(state);
+                }
+            }
+        }
+    }
+}
+
+fn end(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Keeps an SSDP process running that receives multicast.
+struct Supervisor {
+    program: PathBuf,
+    uuid: String,
+    port: u16,
+    boot_id: u32,
+    /// Wait before another try after a new process failed; doubled up to
+    /// `retry_max`.
+    retry_first: Duration,
+    retry_max: Duration,
+    current: Arc<Mutex<Option<Child>>>,
+    stop: Arc<AtomicBool>,
+    discovery_error: Arc<Mutex<Option<String>>>,
+}
+
+impl Supervisor {
+    /// `out` is the stdout of the running process, which reported `Ready`.
+    fn run(&self, mut out: BufReader<ChildStdout>) {
+        loop {
+            let pid = self.pid();
+            let why = loop {
+                match read_state(&mut out) {
+                    Some(SsdpState::Lost) => break "stopped receiving multicast",
+                    None => break "ended",
+                    Some(_) => {}
+                }
+            };
+            if self.stopped() {
+                return;
+            }
+            if let Some(mut child) = self.current.lock().unwrap().take() {
+                end(&mut child);
+            }
+            log!("cast: the SSDP process (pid {pid}) {why}; starting a new one");
+            match self.replace() {
+                Some(next) => out = next,
+                None => return,
+            }
+        }
+    }
+
+    /// Starts SSDP processes until one receives multicast (its stdout), or
+    /// None once the receiver stops.
+    fn replace(&self) -> Option<BufReader<ChildStdout>> {
+        let mut wait = self.retry_first;
+        loop {
+            match spawn_ssdp(&self.program, &self.uuid, self.port, self.boot_id) {
+                Ok((child, mut out)) => {
+                    let pid = child.id();
+                    *self.current.lock().unwrap() = Some(child);
+                    // Dial::drop sets `stop` before it takes the child: either it
+                    // ends this one, or this sees `stop`.
+                    if self.stopped() {
+                        if let Some(mut child) = self.current.lock().unwrap().take() {
+                            end(&mut child);
+                        }
+                        return None;
+                    }
+                    match read_state(&mut out) {
+                        Some(SsdpState::Ready) => {
+                            if self.discovery_error.lock().unwrap().take().is_some() {
+                                log!("cast: SSDP receives multicast again (pid {pid})");
+                            } else {
+                                log!("cast: the new SSDP process (pid {pid}) receives multicast");
+                            }
+                            return Some(out);
+                        }
+                        state => {
+                            if let Some(mut child) = self.current.lock().unwrap().take() {
+                                end(&mut child);
+                            }
+                            if self.stopped() {
+                                return None;
+                            }
+                            log!(
+                                "cast: the new SSDP process (pid {pid}) {}; trying again in {wait:?}",
+                                if state == Some(SsdpState::Blocked) {
+                                    "receives no multicast either"
+                                } else {
+                                    "ended before it was ready"
+                                }
+                            );
+                        }
+                    }
+                }
+                Err(e) => log!("cast: {e:#}; trying again in {wait:?}"),
+            }
+            *self.discovery_error.lock().unwrap() = Some(MULTICAST_LOST.to_string());
+            let until = Instant::now() + wait;
+            while Instant::now() < until {
+                if self.stopped() {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            wait = (wait * 2).min(self.retry_max);
+        }
+    }
+
+    fn pid(&self) -> u32 {
+        self.current.lock().unwrap().as_ref().map_or(0, Child::id)
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+// ---------- SSDP process ----------
+
+/// `tvctl __ssdp`: answers SSDP searches for the DIAL server on `port` until
+/// its stdin closes, or until it stops receiving multicast (it reports
+/// `SsdpState`s on stdout).
+pub fn ssdp_main(uuid: &str, port: u16, boot_id: u32) -> Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            stop.store(true, Ordering::SeqCst);
+        });
+    }
+    let addrs = interface_addrs();
+    let socket = ssdp_socket(&addrs).context(
+        "listening for SSDP on UDP port 1900 (is another program using it exclusively?)",
+    )?;
+    if !addrs.is_empty() && !receives_own_multicast(&socket, &addrs)? {
+        report(SsdpState::Blocked);
+        return Ok(());
+    }
+    report(SsdpState::Ready);
+    serve_ssdp(socket, addrs, uuid, port, boot_id, &stop);
+    Ok(())
+}
+
+fn report(state: SsdpState) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{}", state.as_str());
+    let _ = out.flush();
 }
 
 // ---------- SSDP ----------
@@ -306,15 +571,18 @@ fn notify(socket: &UdpSocket, uuid: &str, port: u16, ids: &str, nts: &str) {
     }
 }
 
+/// Answers searches and announces the receiver until `stop`, or until its own
+/// multicast search stops arriving also on a new socket (it reports `Lost`).
 fn serve_ssdp(
     mut socket: UdpSocket,
     mut addrs: Vec<Ipv4Addr>,
-    device: &Device,
+    uuid: &str,
     port: u16,
+    boot_id: u32,
     stop: &AtomicBool,
-    discovery_error: &Mutex<Option<String>>,
 ) {
-    let ids = upnp_ids(boot_id(), port);
+    let pid = std::process::id();
+    let ids = upnp_ids(boot_id, port);
     let mut last_notify: Option<Instant> = None;
     let mut last_check = Instant::now();
     let mut last_probe = Instant::now();
@@ -329,18 +597,17 @@ fn serve_ssdp(
         {
             probe = None;
             failures += 1;
-            if failures == 1 {
-                eprintln!("cast: SSDP stopped receiving multicast; recreating its socket");
-            } else {
-                let mut e = discovery_error.lock().unwrap();
-                if e.is_none() {
-                    eprintln!("cast: SSDP still receives no multicast after recreating its socket");
-                    *e = Some(LOCAL_NETWORK_BLOCKED.to_string());
-                }
+            if failures > 1 {
+                log!(
+                    "cast: SSDP (pid {pid}) still receives no multicast after recreating its socket"
+                );
+                report(SsdpState::Lost);
+                return;
             }
+            log!("cast: SSDP (pid {pid}) stopped receiving multicast; recreating its socket");
             match ssdp_socket(&addrs) {
                 Ok(fresh) => socket = fresh,
-                Err(e) => eprintln!("cast: recreating the SSDP socket failed: {e:#}"),
+                Err(e) => log!("cast: recreating the SSDP socket failed: {e:#}"),
             }
             // Check the new socket right away.
             last_probe = Instant::now() - PROBE_EVERY;
@@ -359,17 +626,17 @@ fn serve_ssdp(
                 match ssdp_socket(&now) {
                     Ok(fresh) => {
                         socket = fresh;
-                        eprintln!("cast: network addresses changed to {now:?}; SSDP rejoined");
+                        log!("cast: network addresses changed to {now:?}; SSDP rejoined");
                         // Announce on the new addresses right away.
                         last_notify = None;
                         addrs = now;
                     }
-                    Err(e) => eprintln!("cast: recreating the SSDP socket failed: {e:#}"),
+                    Err(e) => log!("cast: recreating the SSDP socket failed: {e:#}"),
                 }
             }
         }
         if last_notify.is_none_or(|t| t.elapsed() >= NOTIFY_EVERY) {
-            notify(&socket, &device.uuid, port, &ids, "ssdp:alive");
+            notify(&socket, uuid, port, &ids, "ssdp:alive");
             last_notify = Some(Instant::now());
         }
         let Ok((n, peer)) = socket.recv_from(&mut buf) else {
@@ -380,10 +647,9 @@ fn serve_ssdp(
             if probe.as_ref().is_some_and(|(want, _)| *want == nonce) {
                 probe = None;
                 if failures > 0 {
-                    eprintln!("cast: SSDP receives multicast again");
+                    log!("cast: SSDP (pid {pid}) receives multicast again");
                 }
                 failures = 0;
-                *discovery_error.lock().unwrap() = None;
             }
             continue;
         }
@@ -391,14 +657,14 @@ fn serve_ssdp(
             continue;
         };
         let location = format!("http://{ip}:{port}/ssdp/device-desc.xml");
-        if let Some(reply) = search_reply(&msg, &device.uuid, &location, &ids) {
+        if let Some(reply) = search_reply(&msg, uuid, &location, &ids) {
             match socket.send_to(reply.as_bytes(), peer) {
                 Ok(_) => super::trace(format_args!("SSDP search from {peer}, answered")),
                 Err(e) => super::trace(format_args!("SSDP search from {peer}, reply failed: {e}")),
             }
         }
     }
-    notify(&socket, &device.uuid, port, &ids, "ssdp:byebye");
+    notify(&socket, uuid, port, &ids, "ssdp:byebye");
 }
 
 // ---------- HTTP ----------
@@ -504,7 +770,7 @@ fn respond(device: &Device, req: &HttpRequest, base: &str) -> (&'static str, Vec
                 String::new(),
             ),
             Err(e) => {
-                eprintln!("cast: launch failed: {e:#}");
+                log!("cast: launch failed: {e:#}");
                 ("503 Service Unavailable", Vec::new(), String::new())
             }
         },
@@ -677,6 +943,112 @@ mod tests {
         assert!(search_reply(&msg, "u-1", "http://x/", "").is_none());
         let other = "M-SEARCH * HTTP/1.1\r\nST: ssdp:all\r\n\r\n";
         assert_eq!(probe_nonce(other), None);
+    }
+
+    /// A fake `tvctl` for `__ssdp`: run `n` (counted in `dir/count`) prints
+    /// the states in `plan[n]` (one per line), then waits for stdin to close;
+    /// with no states it exits at once.
+    fn fake_ssdp(dir: &Path, plan: &[&str]) -> PathBuf {
+        let mut script = String::from("#!/bin/sh\nd=$(dirname \"$0\")\n");
+        script.push_str("n=$(cat \"$d/count\" 2>/dev/null || echo 0)\n");
+        script.push_str("echo $((n + 1)) > \"$d/count\"\ncase $n in\n");
+        for (i, states) in plan.iter().enumerate() {
+            if states.is_empty() {
+                script.push_str(&format!("{i}) exit 1 ;;\n"));
+            } else {
+                script.push_str(&format!(
+                    "{i}) printf '{}' ;;\n",
+                    states.replace(' ', "\\n")
+                ));
+            }
+        }
+        script.push_str("esac\ncat > /dev/null\n");
+        let path = dir.join("tvctl");
+        std::fs::write(&path, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !f() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// When the SSDP process loses multicast, a new one replaces it; while new
+    /// ones receive none, `discovery_error` says so and tries continue; it
+    /// clears once one receives again. Ending the receiver ends the process.
+    #[test]
+    fn supervisor_replaces_ssdp_process() {
+        let dir = std::env::temp_dir().join(format!("tvctl-ssdp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Run 0: ready, then lost. Run 1: blocked. Run 2: exits early. Run 3: ready.
+        let program = fake_ssdp(&dir, &["ready lost ", "blocked ", "", "ready "]);
+        let (child, mut out) = spawn_ssdp(&program, "u-1", 4000, 7).unwrap();
+        assert_eq!(read_state(&mut out), Some(SsdpState::Ready));
+        let current = Arc::new(Mutex::new(Some(child)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let error = Arc::new(Mutex::new(None));
+        let errors_seen = Arc::new(Mutex::new(Vec::new()));
+        let supervisor = Supervisor {
+            program,
+            uuid: "u-1".into(),
+            port: 4000,
+            boot_id: 7,
+            retry_first: Duration::from_millis(300),
+            retry_max: Duration::from_millis(300),
+            current: current.clone(),
+            stop: stop.clone(),
+            discovery_error: error.clone(),
+        };
+        let done = std::thread::spawn(move || supervisor.run(out));
+        {
+            let (error, seen) = (error.clone(), errors_seen.clone());
+            wait_until("the error to be reported", move || {
+                if let Some(e) = error.lock().unwrap().clone() {
+                    seen.lock().unwrap().push(e);
+                }
+                !seen.lock().unwrap().is_empty()
+            });
+        }
+        assert_eq!(errors_seen.lock().unwrap()[0], MULTICAST_LOST);
+        let count = || {
+            std::fs::read_to_string(dir.join("count"))
+                .unwrap_or_default()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(0)
+        };
+        {
+            let error = error.clone();
+            wait_until("a process that receives again", move || {
+                count() == 4 && error.lock().unwrap().is_none()
+            });
+        }
+        let pid = current.lock().unwrap().as_ref().map(Child::id).unwrap();
+        // Like Dial::drop.
+        stop.store(true, Ordering::SeqCst);
+        let mut child = current.lock().unwrap().take().unwrap();
+        drop(child.stdin.take());
+        assert!(
+            child.wait().unwrap().success(),
+            "pid {pid} should exit when stdin closes"
+        );
+        done.join().unwrap();
+        assert_eq!(count(), 4, "no process started after the stop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssdp_states_round_trip() {
+        for s in [SsdpState::Ready, SsdpState::Blocked, SsdpState::Lost] {
+            assert_eq!(SsdpState::parse(&format!("{}\n", s.as_str())), Some(s));
+        }
+        assert_eq!(SsdpState::parse("other"), None);
     }
 
     #[test]

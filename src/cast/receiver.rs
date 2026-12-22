@@ -102,7 +102,7 @@ fn connect(config: &Config, dir: &Path) -> Result<(Arc<Lounge>, Identity, Vec<Me
     match lounge.begin() {
         Ok((messages, refresh)) => Ok((lounge, id, messages, refresh)),
         Err(e) if !fresh => {
-            eprintln!("cast: the stored screen id failed ({e:#}); creating a new one");
+            log!("cast: the stored screen id failed ({e:#}); creating a new one");
             renew_screen_id(&mut id)?;
             save_identity(dir, &id);
             let lounge = make(&id);
@@ -162,7 +162,7 @@ pub fn run(
             ..Default::default()
         };
     }
-    eprintln!(
+    log!(
         "cast: receiver {:?} running (DIAL port {})",
         config.name,
         dial.port()
@@ -194,7 +194,7 @@ pub fn run(
                     let wait = retry.map_or(Duration::from_secs(5), |(_, w)| {
                         (w * 2).min(Duration::from_secs(60))
                     });
-                    eprintln!("cast: reconnecting failed: {e:#}; retrying in {wait:?}");
+                    log!("cast: reconnecting failed: {e:#}; retrying in {wait:?}");
                     cast.update(|s| s.error = Some(format!("reconnecting: {e:#}")));
                     retry = Some((Instant::now() + wait, wait));
                 }
@@ -203,12 +203,12 @@ pub fn run(
         match rx.recv_timeout(TICK) {
             Ok(Event::Messages(g, m)) if g == poll.generation => player.handle(m),
             Ok(Event::PollEnded(g, e)) if g == poll.generation && retry.is_none() => {
-                eprintln!("cast: lounge connection ended: {e}");
+                log!("cast: lounge connection ended: {e}");
                 retry = Some((Instant::now(), Duration::from_secs(2)));
             }
-            Ok(Event::Paired) => eprintln!("cast: a sender paired through DIAL"),
+            Ok(Event::Paired) => log!("cast: a sender paired through DIAL"),
             Ok(Event::DialStop) => {
-                eprintln!("cast: stop: a sender stopped the app through DIAL");
+                log!("cast: stop: a sender stopped the app through DIAL");
                 player.end_session();
             }
             Ok(Event::Step(step, reply)) => {
@@ -322,7 +322,7 @@ impl<'a> Controller<'a> {
 
     fn send(&self, messages: Vec<Message>) {
         if let Err(e) = self.lounge.send(&messages) {
-            eprintln!(
+            log!(
                 "cast: sending {:?}: {e:#}",
                 messages.iter().map(|m| &m.name).collect::<Vec<_>>()
             );
@@ -443,7 +443,7 @@ impl<'a> Controller<'a> {
                 }
             });
         if !self.apply_captions() && self.captions.is_some() {
-            eprintln!("cast: captions unavailable for this video");
+            log!("cast: captions unavailable for this video");
             self.captions = None;
         }
         self.send(vec![self.captions_message()]);
@@ -471,7 +471,7 @@ impl<'a> Controller<'a> {
         for m in messages {
             super::trace(format_args!("<- {} {}", m.name, m.payload));
             if let Err(e) = self.handle_one(&m) {
-                eprintln!("cast: handling {}: {e:#}", m.name);
+                log!("cast: handling {}: {e:#}", m.name);
             }
         }
     }
@@ -531,7 +531,7 @@ impl<'a> Controller<'a> {
                 }
             }
             "stopVideo" => {
-                eprintln!("cast: stop requested by the app");
+                log!("cast: stop requested by the app");
                 self.stop(true);
             }
             "setAutoplayMode" => self.send(vec![Self::autoplay_unsupported()]),
@@ -571,11 +571,11 @@ impl<'a> Controller<'a> {
             .and_then(|d| self.senders.iter().find(|s| s.id == d).cloned());
         if let Some(d) = connected {
             let name = now.iter().find(|s| s.id == d).map(|s| s.name.clone());
-            eprintln!("cast: connected: {}", name.unwrap_or_default());
+            log!("cast: connected: {}", name.unwrap_or_default());
         }
         let behavior = event["disconnectBehavior"].as_str().unwrap_or_default();
         if let Some(d) = &disconnected {
-            eprintln!(
+            log!(
                 "cast: disconnected: {} ({})",
                 d.name,
                 behavior.trim_start_matches("MDX_SESSION_DISCONNECT_BEHAVIOR_")
@@ -594,7 +594,7 @@ impl<'a> Controller<'a> {
             && now.is_empty();
         self.senders = now;
         if stops {
-            eprintln!("cast: stop: the last sender disconnected from the app");
+            log!("cast: stop: the last sender disconnected from the app");
             self.end_session();
             return;
         }
@@ -658,7 +658,7 @@ impl<'a> Controller<'a> {
             match self.video_ids.iter().position(|v| *v == cur.id) {
                 Some(i) => cur.index = Some(i),
                 None => {
-                    eprintln!("cast: stop: the updated queue no longer has {}", cur.id);
+                    log!("cast: stop: the updated queue no longer has {}", cur.id);
                     self.stop(true);
                     self.current = None;
                 }
@@ -687,7 +687,7 @@ impl<'a> Controller<'a> {
                 None
             }
             Err(e) => {
-                eprintln!("cast: player: {e}");
+                log!("cast: player: {e}");
                 None
             }
         }
@@ -768,7 +768,7 @@ impl<'a> Controller<'a> {
     /// player still shows that content. The window goes fullscreen when the
     /// cast starts (see `starts_cast`).
     fn play_in(&mut self, video: Video, start: f64, expect: Option<u64>) -> Result<Value, String> {
-        eprintln!("cast: play {} at {start}", video.id);
+        log!("cast: play {} at {start}", video.id);
         let fullscreen = starts_cast(self.player);
         self.player = None;
         self.current = Some(video.clone());
@@ -795,12 +795,12 @@ impl<'a> Controller<'a> {
             }
             Err(HostError::Gone) => {
                 // Something else was opened from the command line meanwhile.
-                eprintln!("cast: not playing {url}: the player shows something else");
+                log!("cast: not playing {url}: the player shows something else");
                 self.status = STOPPED;
                 Err("the player no longer shows the cast video".into())
             }
             Err(e) => {
-                eprintln!("cast: opening {url}: {e}");
+                log!("cast: opening {url}: {e}");
                 self.status = STOPPED;
                 Err(format!("opening {url}: {e}"))
             }

@@ -190,7 +190,7 @@ impl Shared {
             // Keep the instance lock until Chrome is gone: a Chrome started on the
             // profile meanwhile would hand its window to the exiting one.
             if let Err(e) = wait_profile_unlocked(&inst.profile) {
-                eprintln!("chrome: quitting idle Chrome: {e:#}");
+                log!("chrome: quitting idle Chrome: {e:#}");
             }
         }
     }
@@ -339,7 +339,7 @@ impl Backend {
         // Keep the instance lock until Chrome is gone (see `quit_if_idle`).
         if wait_profile_unlocked(&inst.profile).is_err() {
             if let Some(pid) = browser_pid() {
-                eprintln!("chrome: Chrome (pid {pid}) did not quit; killing it");
+                log!("chrome: Chrome (pid {pid}) did not quit; killing it");
                 let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
             }
             // A killed Chrome leaves its lock behind; it is stale once the pid is gone.
@@ -507,7 +507,7 @@ impl Backend {
         match self.try_new_window(&inst, url, app) {
             Ok(target) => Ok((inst, target)),
             Err(e) if inst.player().is_none() && !inst.cdp.is_closed() => {
-                eprintln!("chrome: {e:#}; restarting Chrome and trying again");
+                log!("chrome: {e:#}; restarting Chrome and trying again");
                 let inst = self.restart(&inst)?;
                 let target = self.try_new_window(&inst, url, app)?;
                 Ok((inst, target))
@@ -774,7 +774,7 @@ impl Backend {
             return;
         };
         if let Err(e) = evaluate(&inst, &player, script, Duration::from_secs(2)) {
-            eprintln!("chrome player script failed: {e:#}");
+            log!("chrome player script failed: {e:#}");
         }
     }
 
@@ -886,7 +886,7 @@ impl Backend {
             url,
         ]);
         let mut child = spawn_chrome(&chrome, &profile, &args)?;
-        eprintln!("login: waiting for the user to quit Chrome");
+        log!("login: waiting for the user to quit Chrome");
         child.wait().context("waiting for Chrome")?;
         wait_profile_unlocked(&profile)
     }
@@ -1227,7 +1227,7 @@ fn log_no_window(inst: &Instance, relay: &mut std::process::Child) {
             .unwrap_or_default(),
         Err(e) => format!("unavailable ({e:#})"),
     };
-    eprintln!(
+    log!(
         "chrome: no window appeared (unix time {secs}, Chrome pid {:?}); \
          the relaying Chrome: {relay}; targets: [{targets}]",
         browser_pid()
@@ -1465,7 +1465,7 @@ fn focus(inst: &Instance, player: &ChromePlayer) {
     if let Some(pid) = browser_pid()
         && let Err(e) = activate::activate(pid)
     {
-        eprintln!("chrome: activating Chrome: {e:#}");
+        log!("chrome: activating Chrome: {e:#}");
     }
 }
 

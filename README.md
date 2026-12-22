@@ -248,10 +248,13 @@ tvctl cast off
   access. macOS also needs Local Network access (System Settings > Privacy &
   Security > Local Network) for the app tvctl is started from, such as
   Terminal; without it macOS silently drops the discovery traffic, so the
-  receiver checks at start and `server up` fails with that message. While
-  running it checks every 30 seconds that its own discovery traffic still
-  arrives, recreates its socket when it stops, and shows `discovery_error` in
-  `tvctl cast status` if that does not help. If the Mac
+  receiver checks at start and `server up` fails with that message. SSDP runs
+  in a process of its own (`tvctl __ssdp`), which checks every 30 seconds
+  that its own discovery traffic still arrives: a long-running process can
+  stop receiving it while a new process still does. When that happens and a
+  new socket does not help, the server replaces the process without touching
+  the player; while new processes receive nothing either, it keeps retrying
+  and shows `discovery_error` in `tvctl cast status`. If the Mac
   does not appear, use `tvctl cast code` in the app under
   Settings > Watch on TV > Link with TV code.
 - YouTube only (YouTube Music casting is refused). Autoplay of recommended
@@ -417,7 +420,7 @@ override built-ins with the same name.
 ## Environment
 
 - `TVCTL_SOCKET`: server socket (default `$TMPDIR/tvctl.sock`; the log is
-  next to it as `tvctl.log`)
+  next to it as `tvctl.log`; each line starts with the local time)
 - `TVCTL_DATA_DIR`: data directory (Chrome profile, cast, duck and proxy settings)
 - `TVCTL_PLUGIN_DIR`: external plugin directory
 - `TVCTL_CHROME`: Chrome executable

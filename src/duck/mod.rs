@@ -465,7 +465,7 @@ pub fn run(duck: &Duck, host: &dyn Host) {
                         duck.update(|s| s.error = None);
                     }
                     Err(e) => {
-                        eprintln!("duck: {e:#}");
+                        log!("duck: {e:#}");
                         duck.update(|s| s.error = Some(format!("{e:#}")));
                     }
                 }
