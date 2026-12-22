@@ -1,3 +1,10 @@
+/// Writes a line to the server log (stderr), prefixed with the local time.
+macro_rules! log {
+    ($($arg:tt)*) => {
+        eprintln!("{} {}", $crate::logging::timestamp(), format_args!($($arg)*))
+    };
+}
+
 mod activate;
 mod auth;
 mod blackout;
@@ -7,6 +14,7 @@ mod client;
 mod duck;
 mod keychain;
 mod layout;
+mod logging;
 mod plugin;
 mod protocol;
 mod proxy;
@@ -268,6 +276,17 @@ enum Cmd {
     },
     #[command(name = "__serve", hide = true)]
     Serve,
+    /// The cast receiver's SSDP responder, run by the server in its own process.
+    #[command(name = "__ssdp", hide = true)]
+    Ssdp {
+        #[arg(long)]
+        uuid: String,
+        /// The DIAL HTTP port announced in `LOCATION`.
+        #[arg(long)]
+        port: u16,
+        #[arg(long)]
+        boot_id: u32,
+    },
     /// Evaluate JavaScript in the player page (plugin development).
     #[command(name = "__eval", hide = true)]
     Eval { script: String },
@@ -440,6 +459,11 @@ fn seek_request(seek: Seek) -> Request {
 enum Plan {
     Config(shell::Shell),
     Serve,
+    Ssdp {
+        uuid: String,
+        port: u16,
+        boot_id: u32,
+    },
     ServerUp,
     ServerDown,
     ServerStatus,
@@ -460,6 +484,17 @@ fn plan(cmd: Cmd) -> Result<Plan> {
     let req = match cmd {
         Cmd::Config { shell } => return Ok(Plan::Config(shell)),
         Cmd::Serve => return Ok(Plan::Serve),
+        Cmd::Ssdp {
+            uuid,
+            port,
+            boot_id,
+        } => {
+            return Ok(Plan::Ssdp {
+                uuid,
+                port,
+                boot_id,
+            });
+        }
         Cmd::Server { action } => {
             return Ok(match action {
                 ServerCmd::Up => Plan::ServerUp,
@@ -663,6 +698,14 @@ fn run(cmd: Cmd) -> Result<Value> {
             server::run()?;
             Ok(Value::Null)
         }
+        Plan::Ssdp {
+            uuid,
+            port,
+            boot_id,
+        } => {
+            cast::dial::ssdp_main(&uuid, port, boot_id)?;
+            Ok(Value::Null)
+        }
         Plan::ServerUp => client::server_up(),
         Plan::ServerDown => client::server_down(),
         Plan::ServerStatus => client::server_status(),
@@ -720,7 +763,10 @@ fn main() {
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
-    let raw_output = matches!(cli.command, Cmd::Serve | Cmd::Config { .. });
+    let raw_output = matches!(
+        cli.command,
+        Cmd::Serve | Cmd::Ssdp { .. } | Cmd::Config { .. }
+    );
     match run(cli.command) {
         Ok(v) if !raw_output => {
             println!(
@@ -775,6 +821,18 @@ mod tests {
             (vec!["plugins"], "Plugins(None)"),
             (vec!["plugins", "netflix"], "Plugins(Some(\"netflix\"))"),
             (vec!["__serve"], "Serve"),
+            (
+                vec![
+                    "__ssdp",
+                    "--uuid",
+                    "u-1",
+                    "--port",
+                    "4000",
+                    "--boot-id",
+                    "7",
+                ],
+                "Ssdp { uuid: \"u-1\", port: 4000, boot_id: 7 }",
+            ),
         ] {
             let mut argv = vec!["tvctl"];
             argv.extend(args.iter());

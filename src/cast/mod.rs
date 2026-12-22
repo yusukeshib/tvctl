@@ -2,7 +2,7 @@
 //! network see this Mac in the YouTube app's Cast menu (DIAL); what they cast is
 //! played in the tvctl player and controlled from the app (YouTube Lounge API).
 
-mod dial;
+pub mod dial;
 mod lounge;
 mod receiver;
 
@@ -23,13 +23,10 @@ fn tracing() -> bool {
     *ON.get_or_init(|| std::env::var_os("TVCTL_CAST_TRACE").is_some())
 }
 
-/// Logs a line of cast traffic, with the time, when tracing.
+/// Logs a line of cast traffic when tracing.
 fn trace(line: std::fmt::Arguments) {
     if tracing() {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        eprintln!("cast: [{}.{:03}] {line}", t.as_secs(), t.subsec_millis());
+        log!("cast: {line}");
     }
 }
 
@@ -153,7 +150,7 @@ fn save_identity(dir: &Path, id: &Identity) {
         identity_path(dir),
         serde_json::to_string_pretty(id).unwrap_or_default(),
     ) {
-        eprintln!("cast: saving {}: {e}", identity_path(dir).display());
+        log!("cast: saving {}: {e}", identity_path(dir).display());
     }
 }
 
@@ -352,7 +349,7 @@ pub fn run(cast: &Cast, host: &dyn Host) {
         let stop = || cast.inner.lock().unwrap().changed;
         if let Err(e) = receiver::run(&config, &dir, cast, host, &stop) {
             let msg = format!("{e:#}");
-            eprintln!("cast: {msg}");
+            log!("cast: {msg}");
             cast.update(|s| {
                 *s = Status {
                     error: Some(msg),

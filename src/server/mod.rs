@@ -338,7 +338,7 @@ impl Router {
             let sites = match self.chrome.logged_in_sites(plugin) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("keepalive: {}: {e:#}", plugin.name());
+                    log!("keepalive: {}: {e:#}", plugin.name());
                     continue;
                 }
             };
@@ -361,16 +361,16 @@ impl Router {
                 });
                 match result {
                     Ok(()) => {
-                        eprintln!("keepalive: visited {key} ({})", auth.cookie_url);
+                        log!("keepalive: visited {key} ({})", auth.cookie_url);
                         visited.insert(key, now);
                         if let Err(e) = std::fs::write(
                             &path,
                             serde_json::to_vec_pretty(&visited).expect("serializable"),
                         ) {
-                            eprintln!("keepalive: writing {}: {e}", path.display());
+                            log!("keepalive: writing {}: {e}", path.display());
                         }
                     }
-                    Err(e) => eprintln!("keepalive: {key}: {e}"),
+                    Err(e) => log!("keepalive: {key}: {e}"),
                 }
             }
         }
@@ -478,7 +478,7 @@ impl Router {
             let state = match start_tunnel(&region, port) {
                 Ok(t) => TunnelState::Running(t),
                 Err(e) => {
-                    eprintln!("the {region} WireGuard tunnel did not start: {e}");
+                    log!("the {region} WireGuard tunnel did not start: {e}");
                     TunnelState::Failed(e)
                 }
             };
@@ -551,11 +551,11 @@ impl Router {
             if since.elapsed() < TUNNEL_IDLE {
                 return true;
             }
-            eprintln!("the {region} WireGuard tunnel stopped: unused");
+            log!("the {region} WireGuard tunnel stopped: unused");
             false
         });
         for (region, key) in restart {
-            eprintln!("the {region} WireGuard tunnel is broken while in use; restarting it");
+            log!("the {region} WireGuard tunnel is broken while in use; restarting it");
             self.start_tunnel_locked(&mut tunnels, &region, key);
         }
     }
@@ -661,7 +661,7 @@ pub fn run() -> Result<()> {
     std::thread::spawn(move || duck::run(&duck_host.duck, &*duck_host));
     let cast_host = router.clone();
     std::thread::spawn(move || cast::run(&cast_host.cast, &*cast_host));
-    eprintln!(
+    log!(
         "tvctl server listening on {} (pid {})",
         socket.display(),
         std::process::id()
