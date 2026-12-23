@@ -93,7 +93,7 @@ tvctl search spotify 宇多田ヒカル --kind track --limit 5
 tvctl search netflix stranger things
 tvctl search primevideo 鬼滅の刃 --site jp     # amazon.co.jp; amazon.com without --site
 tvctl search crunchyroll frieren
-tvctl search tver 水曜日のダウンタウン
+tvctl search tver 水曜日のダウンタウン      # episodes have "aired" and "available_until"
 
 tvctl auth login youtube             # sign in once in tvctl's Chrome profile
 tvctl auth login spotify
@@ -127,6 +127,10 @@ next window opens where the last one was.
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`
 shows which services have search and their `--kind` and `--site` values.
+Results are in the service's page order (relevance), not by date. Dates are
+included where the service shows them: YouTube's `published` (as YouTube words
+it, e.g. "9h ago") and TVer episodes' `aired` (broadcast date) and
+`available_until`.
 Netflix search picks the first non-Kids profile when Netflix asks who is watching.
 
 Player, `search`, `auth` and `cast code` commands need the background server. Start it

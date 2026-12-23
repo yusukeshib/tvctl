@@ -45,6 +45,16 @@ fn episode(env: &Env) -> (String, String) {
             .unwrap()
             .to_string()
     };
+    // Episodes carry their dates, so a caller can pick the latest one.
+    for e in results.iter().filter(|x| x["kind"] == "episode") {
+        let aired = e["aired"].as_str().unwrap_or_else(|| panic!("no aired in {e}"));
+        assert!(
+            aired.len() == 10 && aired.as_bytes()[4] == b'-' && aired.as_bytes()[7] == b'-',
+            "aired {aired}"
+        );
+        let until = e["available_until"].as_str().unwrap_or_else(|| panic!("no available_until in {e}"));
+        assert!(until.ends_with("+09:00"), "available_until {until}");
+    }
     (find("episode"), find("series"))
 }
 
