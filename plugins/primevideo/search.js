@@ -1,5 +1,6 @@
 // tvctl search primevideo: titles on the Prime Video search page of the site's store.
-// Runs as the body of `async (limit, kind) => { ... }`; returns [{kind, title, url}].
+// Runs as the body of `async (limit, kind, sort) => { ... }` (the service's search has no sort);
+// returns [{kind, title, url}]: its result cards show no date, maker or duration.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pattern = /\/gp\/video\/detail\/([A-Z0-9]{10})/;
 const links = () => [...document.querySelectorAll("a[href]")].filter((a) => pattern.test(a.getAttribute("href")));

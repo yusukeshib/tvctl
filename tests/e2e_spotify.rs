@@ -134,3 +134,52 @@ fn spotify_track_links() {
     assert!((f(&p(&v, "current_time")) - 60.0).abs() <= 1.0);
     env.ok(&["close"]);
 }
+
+#[test]
+#[ignore = "needs a Spotify login and network; run with --ignored"]
+fn spotify_search() {
+    let Some(env) = env() else { return };
+    let tracks = env.ok(&[
+        "search",
+        "spotify",
+        "First Love",
+        "--kind",
+        "track",
+        "--limit",
+        "3",
+    ]);
+    common::assert_search_results(&tracks["results"]);
+    assert!(tracks["results"][0]["duration"].is_u64(), "{tracks}");
+    let albums = env.ok(&[
+        "search",
+        "spotify",
+        "First Love",
+        "--kind",
+        "album",
+        "--limit",
+        "3",
+    ]);
+    common::assert_search_results(&albums["results"]);
+    assert_eq!(
+        albums["results"][0]["published"].as_str().map(str::len),
+        Some(4),
+        "{albums}"
+    );
+    let episodes = env.ok(&[
+        "search",
+        "spotify",
+        "podcast news",
+        "--kind",
+        "episode",
+        "--limit",
+        "3",
+    ]);
+    common::assert_search_results(&episodes["results"]);
+    let ep = &episodes["results"][0];
+    assert!(
+        ep["series"].is_string() && ep["published"].is_string() && ep["duration"].is_u64(),
+        "{ep}"
+    );
+    let e = env.err(&["search", "spotify", "x", "--sort", "date"]);
+    assert!(e.contains("no sort order"), "{e}");
+}

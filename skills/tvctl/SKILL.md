@@ -55,7 +55,13 @@ replaces what it shows. `open` makes the window fullscreen unless `--windowed`,
 `--size`, `--position` or `--layout` is given (leaving fullscreen returns it to
 its place and size). Player commands take no id; they act on that window.
 To find something to play, use `tvctl search` where the service has it (not a
-browser); it does not touch the player. `open`, player, `search`,
+browser); it does not touch the player. Results are in the service's own order
+(relevance), not by date: for "the latest" episode, compare `published`
+(`YYYY-MM-DD`, or `YYYY-MM`/`YYYY`) instead of taking the first result. Fields
+are the same in every service and left out where it does not show them: `by`,
+`series`, `published`, `duration` (seconds), `views`, `live`, `available_until`.
+`--sort` asks for an order of the service's own search (only YouTube has one,
+`popular`; `tvctl plugins` lists `sorts`). `open`, player, `search`,
 `auth` and `cast code` commands need the background server; nothing starts it
 implicitly. If one fails with `server is not running`, run `tvctl server up` and
 retry. It keeps running, with or without a player, until `tvctl server down`.

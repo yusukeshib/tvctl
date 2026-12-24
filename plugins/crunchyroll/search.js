@@ -1,5 +1,6 @@
 // tvctl search crunchyroll: series and movies on the search page.
-// Runs as the body of `async (limit, kind) => { ... }`; returns [{kind, title, url}].
+// Runs as the body of `async (limit, kind, sort) => { ... }` (the service's search has no sort);
+// returns [{kind, title, url}]: its result cards show no date, maker or duration.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const t0 = Date.now();
 // Cloudflare's automatic check passes within seconds; past that it wants a human (same as `open`).

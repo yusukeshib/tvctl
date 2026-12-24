@@ -187,6 +187,44 @@ pub fn eventually(what: &str, timeout: Duration, mut check: impl FnMut() -> bool
     panic!("timed out waiting for {what}");
 }
 
+/// Checks that `tvctl search` results use only the fields every service shares,
+/// each in its format (see the README's search section).
+#[allow(dead_code)]
+pub fn assert_search_results(results: &Value) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let is_date = |s: &str| {
+        let parts: Vec<&str> = s.split('-').collect();
+        parts[0].len() == 4
+            && parts.len() <= 3
+            && parts.iter().all(|p| digits(p))
+            && parts[1..].iter().all(|p| p.len() == 2)
+    };
+    let list = results
+        .as_array()
+        .unwrap_or_else(|| panic!("not a list: {results}"));
+    assert!(!list.is_empty(), "no results");
+    for r in list {
+        for (key, v) in r.as_object().unwrap() {
+            let ok = match key.as_str() {
+                "kind" | "title" | "url" | "by" | "series" => {
+                    v.as_str().is_some_and(|s| !s.is_empty())
+                }
+                "published" => v.as_str().is_some_and(is_date),
+                "duration" | "views" => v.is_u64(),
+                "live" => v == &Value::Bool(true),
+                "available_until" => v.as_str().is_some_and(|s| {
+                    s.len() >= 20 && is_date(&s[..10]) && s.as_bytes()[10] == b'T'
+                }),
+                _ => false,
+            };
+            assert!(ok, "field {key} = {v} in {r}");
+        }
+        for key in ["kind", "title", "url"] {
+            assert!(r[key].is_string(), "no {key} in {r}");
+        }
+    }
+}
+
 pub fn is_png(path: &Path) -> bool {
     std::fs::read(path)
         .map(|b| b.starts_with(b"\x89PNG\r\n\x1a\n") && b.len() > 1000)

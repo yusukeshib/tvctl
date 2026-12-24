@@ -45,6 +45,19 @@ fn episode(env: &Env) -> (String, String) {
             .unwrap()
             .to_string()
     };
+    // Episodes carry their broadcaster and dates, so a caller can pick the latest one.
+    common::assert_search_results(&r["results"]);
+    for e in results.iter().filter(|x| x["kind"] == "episode") {
+        let published = e["published"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no published in {e}"));
+        assert_eq!(published.len(), 10, "published {published}");
+        let until = e["available_until"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no available_until in {e}"));
+        assert!(until.ends_with("+09:00"), "available_until {until}");
+        assert!(e["by"].is_string(), "no by in {e}");
+    }
     (find("episode"), find("series"))
 }
 

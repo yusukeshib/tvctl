@@ -70,11 +70,72 @@ pub struct Search {
     /// a regional store), by the site names of `[auth]`.
     #[serde(default)]
     pub site_urls: BTreeMap<String, String>,
+    /// Orders the service's own search offers (`tvctl search --sort`), from
+    /// `SORTS`; the default order is the service's relevance. `search.js` gets
+    /// the sort and applies it unless `sort_urls` has a page for it.
+    #[serde(default)]
+    pub sorts: Vec<String>,
+    /// Search pages already in one order, by sort.
+    #[serde(default)]
+    pub sort_urls: BTreeMap<String, String>,
 }
 
+/// The default order of search results: the service's relevance order.
+pub const DEFAULT_SORT: &str = "relevance";
+
+/// The orders a plugin can offer for `tvctl search --sort`, by the same names
+/// in every plugin: newest first, most popular first (by the service's own
+/// measure), best rated first.
+pub const SORTS: &[&str] = &["date", "popular", "rating"];
+
 impl Search {
-    /// The search page for `query`, of one `kind` when given.
-    pub fn page_url(&self, query: &str, kind: Option<&str>, site: Option<&str>) -> Result<String> {
+    /// The service-side order for `--sort` (`None`: the default order), or an
+    /// error naming the orders the service offers.
+    pub fn check_sort<'a>(&self, sort: Option<&'a str>) -> Result<Option<&'a str>> {
+        match sort {
+            None => Ok(None),
+            Some(s) if s == DEFAULT_SORT => Ok(None),
+            Some(s) if self.sorts.iter().any(|x| x == s) => Ok(Some(s)),
+            Some(s) if self.sorts.is_empty() => {
+                bail!(
+                    "unknown sort {s:?}: this service's search has no sort order besides {DEFAULT_SORT}"
+                )
+            }
+            Some(s) => bail!(
+                "unknown sort {s:?} (sorts: {DEFAULT_SORT}, {})",
+                self.sorts.join(", ")
+            ),
+        }
+    }
+
+    /// The orders `tvctl search --sort` accepts for this service.
+    pub fn sort_names(&self) -> Vec<&str> {
+        std::iter::once(DEFAULT_SORT)
+            .chain(self.sorts.iter().map(String::as_str))
+            .collect()
+    }
+
+    /// The search page for `query`: of one `kind`, of another `site`, or in a
+    /// service-side `sort` order when given.
+    pub fn page_url(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        site: Option<&str>,
+        sort: Option<&str>,
+    ) -> Result<String> {
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        // A path segment needs %20, not +.
+        let encoded = encoded.replace('+', "%20");
+        if let Some(template) = self.check_sort(sort)?.and_then(|s| self.sort_urls.get(s)) {
+            if kind.is_some() || site.is_some() {
+                bail!(
+                    "--sort {} cannot be combined with --kind or --site",
+                    sort.unwrap_or_default()
+                );
+            }
+            return Ok(template.replace("{query}", &encoded));
+        }
         let template = match (kind, site) {
             (Some(_), Some(_)) => bail!("--kind and --site cannot be combined"),
             (None, None) => &self.url,
@@ -95,9 +156,7 @@ impl Search {
                 }
             })?,
         };
-        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-        // A path segment needs %20, not +.
-        Ok(template.replace("{query}", &encoded.replace('+', "%20")))
+        Ok(template.replace("{query}", &encoded))
     }
 }
 
@@ -258,6 +317,7 @@ impl Plugin {
                 "kinds": s.kinds,
                 "kind_filter": s.kind_urls.keys().collect::<Vec<_>>(),
                 "sites": s.site_urls.keys().collect::<Vec<_>>(),
+                "sorts": s.sort_names(),
             })),
             "notes": m.notes,
             "source": self.source,
@@ -337,9 +397,23 @@ impl Plugin {
             if std::iter::once(&s.url)
                 .chain(s.kind_urls.values())
                 .chain(s.site_urls.values())
+                .chain(s.sort_urls.values())
                 .any(|u| !u.contains("{query}"))
             {
                 bail!("plugin {}: a search url has no {{query}}", manifest.name);
+            }
+            if let Some(x) = s.sorts.iter().find(|x| !SORTS.contains(&x.as_str())) {
+                bail!(
+                    "plugin {}: unknown sort {x:?} (sorts: {})",
+                    manifest.name,
+                    SORTS.join(", ")
+                );
+            }
+            if let Some(x) = s.sort_urls.keys().find(|x| !s.sorts.contains(x)) {
+                bail!(
+                    "plugin {}: sort_urls has {x:?}, which is not in sorts",
+                    manifest.name
+                );
             }
             if !files.contains_key(SEARCH_SCRIPT) {
                 bail!(
@@ -517,14 +591,16 @@ mod tests {
         let r = Registry::load().unwrap();
         let spotify = r.get("spotify").unwrap().manifest.search.as_ref().unwrap();
         assert_eq!(
-            spotify.page_url("First Love", None, None).unwrap(),
+            spotify.page_url("First Love", None, None, None).unwrap(),
             "https://open.spotify.com/search/First%20Love"
         );
         assert_eq!(
-            spotify.page_url("a&b", Some("track"), None).unwrap(),
+            spotify.page_url("a&b", Some("track"), None, None).unwrap(),
             "https://open.spotify.com/search/a%26b/tracks"
         );
-        assert!(spotify.page_url("x", Some("podcast"), None).is_err());
+        assert!(spotify.page_url("x", Some("podcast"), None, None).is_err());
+        let e = spotify.page_url("x", None, None, Some("date")).unwrap_err();
+        assert!(format!("{e}").contains("no sort order"), "{e}");
         let prime = r
             .get("primevideo")
             .unwrap()
@@ -534,11 +610,11 @@ mod tests {
             .unwrap();
         assert!(
             prime
-                .page_url("x", None, Some("jp"))
+                .page_url("x", None, Some("jp"), Some("relevance"))
                 .unwrap()
                 .starts_with("https://www.amazon.co.jp/s?k=x")
         );
-        assert!(prime.page_url("x", None, Some("uk")).is_err());
+        assert!(prime.page_url("x", None, Some("uk"), None).is_err());
         for p in ["netflix", "crunchyroll", "primevideo"] {
             assert!(r.get(p).unwrap().file(SEARCH_SCRIPT).is_some(), "{p}");
         }
@@ -549,18 +625,60 @@ mod tests {
                 .search
                 .as_ref()
                 .unwrap()
-                .page_url("日本", None, None)
+                .page_url("日本", None, None, None)
                 .unwrap(),
             "https://www.youtube.com/results?search_query=%E6%97%A5%E6%9C%AC"
         );
-        assert!(
-            yt.manifest
-                .search
-                .as_ref()
-                .unwrap()
-                .page_url("x", Some("video"), None)
-                .is_err()
+        let yts = yt.manifest.search.as_ref().unwrap();
+        assert!(yts.page_url("x", Some("video"), None, None).is_err());
+        // YouTube's "Sort by: Popularity" is a page of its own.
+        assert_eq!(
+            yts.page_url("a b", None, None, Some("popular")).unwrap(),
+            "https://www.youtube.com/results?search_query=a%20b&sp=CAM%3D"
         );
+        assert_eq!(yts.check_sort(Some("popular")).unwrap(), Some("popular"));
+        assert_eq!(yts.check_sort(Some("relevance")).unwrap(), None);
+        let e = yts.check_sort(Some("date")).unwrap_err();
+        assert!(
+            format!("{e}").contains("(sorts: relevance, popular)"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn search_sorts_are_checked() {
+        let toml = |extra: &str| {
+            BTreeMap::from([
+                (
+                    "plugin.toml".to_string(),
+                    format!(
+                        "name = \"x\"\ndomains = [\"x.com\"]\nactions = []\n[search]\nurl = \"https://x.com/s?q={{query}}\"\n{extra}"
+                    ),
+                ),
+                ("chrome.js".to_string(), String::new()),
+                ("search.js".to_string(), String::new()),
+            ])
+        };
+        assert!(Plugin::from_files(toml("sorts = [\"date\"]\n"), "t".into()).is_ok());
+        let e = Plugin::from_files(toml("sorts = [\"newest\"]\n"), "t".into()).unwrap_err();
+        assert!(format!("{e}").contains("unknown sort"), "{e}");
+        let e = Plugin::from_files(
+            toml("[search.sort_urls]\ndate = \"https://x.com/s?q={query}&o=new\"\n"),
+            "t".into(),
+        )
+        .unwrap_err();
+        assert!(format!("{e}").contains("not in sorts"), "{e}");
+        let p = Plugin::from_files(
+            toml("sorts = [\"date\"]\n[search.kind_urls]\nv = \"https://x.com/v?q={query}\"\n[search.sort_urls]\ndate = \"https://x.com/s?q={query}&o=new\"\n"),
+            "t".into(),
+        )
+        .unwrap();
+        let s = p.manifest.search.as_ref().unwrap();
+        assert_eq!(
+            s.page_url("q", None, None, Some("date")).unwrap(),
+            "https://x.com/s?q=q&o=new"
+        );
+        assert!(s.page_url("q", Some("v"), None, Some("date")).is_err());
     }
 
     #[test]

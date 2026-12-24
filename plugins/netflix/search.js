@@ -1,5 +1,6 @@
 // tvctl search netflix: titles on the search page.
-// Runs as the body of `async (limit, kind) => { ... }`; returns [{kind, title, url}].
+// Runs as the body of `async (limit, kind, sort) => { ... }` (the service's search has no sort);
+// returns [{kind, title, url}]: its result cards show no date, maker or duration.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const searchUrl = location.href;
 const deadline = Date.now() + 15000;
