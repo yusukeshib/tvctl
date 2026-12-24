@@ -156,3 +156,24 @@ fn youtube_url_forms() {
     let bad = env.err(&["open", "https://www.youtube.com/feed/trending"]);
     assert!(bad.contains("could not find a video id"), "{bad}");
 }
+
+#[test]
+#[ignore = "needs network; run with --ignored"]
+fn youtube_search() {
+    let env = Env::with_profile();
+    env.up();
+    let r = env.ok(&["search", "youtube", "TED talk", "--limit", "5"]);
+    common::assert_search_results(&r["results"]);
+    let v = &r["results"][0];
+    assert!(
+        v["by"].is_string() && v["published"].is_string() && v["duration"].is_u64(),
+        "{v}"
+    );
+    // YouTube's own "Sort by: Popularity".
+    let r = env.ok(&[
+        "search", "youtube", "TED talk", "--sort", "popular", "--limit", "3",
+    ]);
+    common::assert_search_results(&r["results"]);
+    let e = env.err(&["search", "youtube", "TED talk", "--sort", "date"]);
+    assert!(e.contains("sorts: relevance, popular"), "{e}");
+}

@@ -269,6 +269,44 @@ fn parse_singleton_lock(target: &str) -> Option<i32> {
     target.rsplit_once('-')?.1.parse().ok().filter(|p| *p > 0)
 }
 
+/// Whether the Chrome behind `cdp` runs with `profile` as its user data dir.
+fn uses_profile(cdp: &Cdp, profile: &Path) -> bool {
+    let Ok(info) = cdp.call(
+        "SystemInfo.getProcessInfo",
+        json!({}),
+        None,
+        Duration::from_secs(5),
+    ) else {
+        return false;
+    };
+    let Some(pid) = info["processInfo"].as_array().and_then(|ps| {
+        ps.iter()
+            .find(|p| p["type"] == "browser")
+            .and_then(|p| p["id"].as_i64())
+    }) else {
+        return false;
+    };
+    let Ok(out) = Command::new("ps")
+        .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+    else {
+        return false;
+    };
+    command_uses_profile(&String::from_utf8_lossy(&out.stdout), profile)
+}
+
+/// Whether a Chrome command line has `--user-data-dir=<profile>` (exactly that
+/// directory, not one whose path merely starts with it).
+fn command_uses_profile(command: &str, profile: &Path) -> bool {
+    let flag = format!("--user-data-dir={}", profile.display());
+    command.match_indices(&flag).any(|(i, _)| {
+        command[i + flag.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == ' ' || c == '\n')
+    })
+}
+
 fn read_devtools_port(profile: &Path) -> Option<String> {
     let s = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
     let mut lines = s.lines();
@@ -377,8 +415,17 @@ impl Backend {
         std::fs::create_dir_all(&profile).context("creating Chrome profile directory")?;
 
         // Reuse a Chrome left running with this profile (e.g. after a server restart).
-        let (cdp, pac) = match read_devtools_port(&profile).and_then(|url| Cdp::connect(&url).ok())
-        {
+        // The port file alone does not prove that: in a copied profile it names
+        // the original's Chrome, which this server must not drive or close.
+        let (cdp, pac) = match read_devtools_port(&profile)
+            .and_then(|url| Cdp::connect(&url).ok())
+            .filter(|cdp| {
+                let ours = uses_profile(cdp, &profile);
+                if !ours {
+                    log!("chrome: the DevTools port in {} belongs to another Chrome; starting a new one", profile.display());
+                }
+                ours
+            }) {
             Some(cdp) => (cdp, read_pac_record()),
             None => {
                 let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
@@ -928,6 +975,7 @@ impl Backend {
         query: &str,
         kind: Option<&str>,
         site: Option<&str>,
+        sort: Option<&str>,
         limit: usize,
     ) -> Result<Value> {
         let _busy = Busy::new(&self.shared);
@@ -939,7 +987,8 @@ impl Backend {
         let script = plugin
             .file(crate::plugin::SEARCH_SCRIPT)
             .context("plugin has no search.js")?;
-        let url = search.page_url(query, kind, site)?;
+        let sort = search.check_sort(sort)?;
+        let url = search.page_url(query, kind, site, sort)?;
         if plugin.manifest.region.is_some() {
             self.ensure_pac(false)?;
         }
@@ -947,8 +996,9 @@ impl Backend {
         let tab = hidden_tab(&inst, plugin)?;
         let result = (|| {
             let expr = format!(
-                "(async (limit, kind) => {{\n{script}\n}})({limit}, {})",
-                json!(kind)
+                "(async (limit, kind, sort) => {{\n{script}\n}})({limit}, {}, {})",
+                json!(kind),
+                json!(sort)
             );
             // A script may ask to load another page and run again (e.g. after
             // picking a profile), like the adapter's `open`.
@@ -1485,6 +1535,27 @@ fn window_info(inst: &Instance, player: &ChromePlayer) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chrome_profile_of_a_command_line() {
+        let ours = Path::new("/Users/a/Library/Application Support/tvctl/chrome-profile");
+        let cmd = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/a/Library/Application Support/tvctl/chrome-profile --remote-debugging-port=0\n";
+        assert!(command_uses_profile(cmd, ours));
+        assert!(command_uses_profile(
+            "chrome --user-data-dir=/Users/a/Library/Application Support/tvctl/chrome-profile",
+            ours
+        ));
+        // A copy of the profile elsewhere, or a longer path, is another Chrome.
+        assert!(!command_uses_profile(
+            cmd,
+            Path::new("/tmp/data/chrome-profile")
+        ));
+        assert!(!command_uses_profile(
+            "chrome --user-data-dir=/Users/a/Library/Application Support/tvctl/chrome-profile2",
+            ours
+        ));
+        assert!(!command_uses_profile("", ours));
+    }
 
     #[test]
     fn devtools_port_file() {

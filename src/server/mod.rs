@@ -257,6 +257,7 @@ impl Router {
                 query,
                 kind,
                 site,
+                sort,
                 limit,
             } => {
                 let plugin = self
@@ -266,7 +267,14 @@ impl Router {
                 let _use = self.use_region(plugin);
                 self.require_proxy(plugin)?;
                 self.chrome
-                    .search(plugin, &query, kind.as_deref(), site.as_deref(), limit)
+                    .search(
+                        plugin,
+                        &query,
+                        kind.as_deref(),
+                        site.as_deref(),
+                        sort.as_deref(),
+                        limit,
+                    )
                     .map_err(err)
             }
         }

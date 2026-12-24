@@ -93,7 +93,8 @@ tvctl search spotify 宇多田ヒカル --kind track --limit 5
 tvctl search netflix stranger things
 tvctl search primevideo 鬼滅の刃 --site jp     # amazon.co.jp; amazon.com without --site
 tvctl search crunchyroll frieren
-tvctl search tver 水曜日のダウンタウン      # episodes have "aired" and "available_until"
+tvctl search tver 水曜日のダウンタウン      # episodes have "published" and "available_until"
+tvctl search youtube 日本 ニュース --sort popular  # the service's own sort
 
 tvctl auth login youtube             # sign in once in tvctl's Chrome profile
 tvctl auth login spotify
@@ -126,11 +127,30 @@ next window opens where the last one was.
 
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`
-shows which services have search and their `--kind` and `--site` values.
-Results are in the service's page order (relevance), not by date. Dates are
-included where the service shows them: YouTube's `published` (as YouTube words
-it, e.g. "9h ago") and TVer episodes' `aired` (broadcast date) and
-`available_until`.
+shows which services have search and their `--kind`, `--site` and `--sort`
+values.
+
+Results are in the service's own order: its relevance, or with `--sort` another
+order the service's search offers (`date`: newest first, `popular`, `rating`).
+Only YouTube offers one (`popular`, its "Sort by: Popularity"); the search
+pages of the others have no sort, and YouTube no longer sorts by upload date.
+An order a service does not offer is an error; tvctl never reorders results.
+
+Every result has `kind`, `title` and `url`. The other fields have the same name
+and format in every service, and are left out where the service's results do
+not show them:
+
+| Field | Format | From |
+|---|---|---|
+| `by` | text | YouTube channel, Spotify artist or owner, TVer broadcaster |
+| `series` | text | the show of a TVer or Spotify episode |
+| `published` | `YYYY-MM-DD`, or `YYYY-MM` / `YYYY` when the service shows no more | YouTube upload (from "6 days ago"), TVer broadcast, Spotify episode release, Spotify album year |
+| `duration` | seconds | YouTube videos, Spotify tracks and episodes |
+| `views` | count | YouTube |
+| `live` | `true` | YouTube streams live now |
+| `available_until` | ISO 8601 date and time | end of streaming of a TVer episode |
+
+Netflix, Prime Video and Crunchyroll results show none of them.
 Netflix search picks the first non-Kids profile when Netflix asks who is watching.
 
 Player, `search`, `auth` and `cast code` commands need the background server. Start it

@@ -71,6 +71,9 @@ pub enum Request {
         kind: Option<String>,
         #[serde(default)]
         site: Option<String>,
+        /// A service-side order (`tvctl search --sort`); none: relevance.
+        #[serde(default)]
+        sort: Option<String>,
         limit: usize,
     },
 }

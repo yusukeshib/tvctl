@@ -230,6 +230,10 @@ enum Cmd {
         /// Another site of the service, e.g. jp for amazon.co.jp (see `tvctl plugins`).
         #[arg(long)]
         site: Option<String>,
+        /// Order of the service's own search: relevance (default), date (newest
+        /// first), views or rating; each service offers some (see `tvctl plugins`).
+        #[arg(long)]
+        sort: Option<String>,
         /// Maximum number of results.
         #[arg(long, default_value_t = 10)]
         limit: usize,
@@ -612,12 +616,14 @@ fn plan(cmd: Cmd) -> Result<Plan> {
             query,
             kind,
             site,
+            sort,
             limit,
         } => Request::Search {
             service,
             query: query.join(" "),
             kind,
             site,
+            sort,
             limit: limit.max(1),
         },
         Cmd::Auth { action } => match action {

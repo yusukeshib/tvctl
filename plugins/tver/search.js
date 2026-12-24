@@ -1,6 +1,6 @@
 // tvctl search tver: series and episodes on the search page.
-// Runs as the body of `async (limit, kind) => { ... }`;
-// returns [{kind, title, url, series?, aired?, available_until?}] in page order (not by date).
+// Runs as the body of `async (limit, kind, sort) => { ... }`; returns
+// [{kind, title, url, by?, series?, published?, available_until?}] in page order (not by date).
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const pattern = /^\/(series|episodes)\/([a-z0-9]+)\/?$/i;
 const links = () =>
@@ -33,8 +33,9 @@ for (const a of links()) {
   if (results.length >= limit) break;
 }
 
-// Dates of episodes, from the episode metadata the TVer site itself loads.
-// aired: broadcast date (YYYY-MM-DD, Japan); available_until: end of streaming (ISO 8601, +09:00).
+// Broadcaster and dates, from the metadata the TVer site itself loads.
+// by: broadcaster; published: broadcast date of an episode (YYYY-MM-DD, Japan);
+// available_until: end of streaming of an episode (ISO 8601, +09:00).
 const jst = (sec) => {
   const d = new Date(sec * 1000 + 9 * 3600 * 1000);
   const p = (n) => String(n).padStart(2, "0");
@@ -46,29 +47,30 @@ const jst = (sec) => {
   };
 };
 await Promise.all(
-  results
-    .filter((r) => r.kind === "episode")
-    .map(async (r) => {
-      try {
-        const id = r.url.split("/").pop();
-        const res = await fetch(`https://statics.tver.jp/content/episode/${id}.json`);
-        if (!res.ok) return;
-        const m = await res.json();
-        const start = m.viewStatus?.startAt;
-        const end = m.viewStatus?.endAt;
-        // "12月23日(水)放送分" has no year: take the year streaming started, minus one when
-        // the broadcast month is after that month (aired in December, put up in January).
-        const md = (m.broadcastDateLabel || "").match(/(\d{1,2})月(\d{1,2})日/);
-        if (md && start) {
-          const s = jst(start);
-          const month = Number(md[1]);
-          const year = month > s.month ? s.year - 1 : s.year;
-          r.aired = `${year}-${md[1].padStart(2, "0")}-${md[2].padStart(2, "0")}`;
-        }
-        if (end) r.available_until = jst(end).iso;
-      } catch {
-        // Dates are best effort; the result stays usable without them.
+  results.map(async (r) => {
+    try {
+      const id = r.url.split("/").pop();
+      const res = await fetch(`https://statics.tver.jp/content/${r.kind}/${id}.json`);
+      if (!res.ok) return;
+      const m = await res.json();
+      const by = m.broadcastProviderLabel || m.broadcastProvider?.name;
+      if (by) r.by = by;
+      if (r.kind !== "episode") return;
+      const start = m.viewStatus?.startAt;
+      const end = m.viewStatus?.endAt;
+      // "12月23日(水)放送分" has no year: take the year streaming started, minus one when
+      // the broadcast month is after that month (aired in December, put up in January).
+      const md = (m.broadcastDateLabel || "").match(/(\d{1,2})月(\d{1,2})日/);
+      if (md && start) {
+        const s = jst(start);
+        const month = Number(md[1]);
+        const year = month > s.month ? s.year - 1 : s.year;
+        r.published = `${year}-${md[1].padStart(2, "0")}-${md[2].padStart(2, "0")}`;
       }
-    }),
+      if (end) r.available_until = jst(end).iso;
+    } catch {
+      // Metadata is best effort; the result stays usable without it.
+    }
+  }),
 );
 return results;
