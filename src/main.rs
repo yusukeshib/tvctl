@@ -231,7 +231,7 @@ enum Cmd {
         #[arg(long)]
         site: Option<String>,
         /// Order of the service's own search: relevance (default), date (newest
-        /// first), views or rating; each service offers some (see `tvctl plugins`).
+        /// first), popular or rating, where the service offers it (see `tvctl plugins`).
         #[arg(long)]
         sort: Option<String>,
         /// Maximum number of results.
