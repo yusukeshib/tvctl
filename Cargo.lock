@@ -1489,6 +1489,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "boringtun",
+ "cc",
  "clap",
  "clap_complete",
  "include_dir",

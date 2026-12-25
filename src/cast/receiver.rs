@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use super::dial::{self, Device, Dial};
 use super::lounge::{Lounge, Message, Screen, generate_screen_id};
-use super::{Cast, Config, Host, HostError, Identity, load_identity, save_identity};
+use super::{Cast, Config, Identity, load_identity, save_identity};
+use crate::player_host::{Host, HostError};
 use crate::protocol::PlayerAction;
 
 /// How often the player is checked.

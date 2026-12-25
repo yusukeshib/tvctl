@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use crate::cast::{self, HostError};
+use crate::airplay;
+use crate::cast;
 use crate::client;
 use crate::duck;
+use crate::player_host::{self, HostError};
 use crate::plugin::{Plugin, Registry};
 use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
 use crate::proxy;
@@ -27,6 +29,7 @@ struct Router {
     chrome: chrome::Backend,
     duck: duck::Duck,
     cast: cast::Cast,
+    airplay: airplay::Airplay,
     proxy: Mutex<proxy::Config>,
     /// WireGuard tunnels of the regions that use them. A tunnel runs only
     /// while its region is used (see `ensure_tunnel` and `reap_tunnels`), so
@@ -113,7 +116,7 @@ fn host_error(e: anyhow::Error) -> HostError {
     }
 }
 
-impl cast::Host for Router {
+impl player_host::Host for Router {
     fn open(
         &self,
         url: &str,
@@ -196,6 +199,12 @@ impl Router {
                 window,
             } => {
                 let (plugin, url) = self.registry.for_url(&url).map_err(err)?;
+                if let Some(cmd) = &plugin.manifest.opened_by {
+                    return Err(format!(
+                        "{} pages are not opened by URL; they open through `{cmd}`",
+                        plugin.name()
+                    ));
+                }
                 let _use = self.use_region(plugin);
                 self.require_proxy(plugin)?;
                 let action = json!({
@@ -244,6 +253,8 @@ impl Router {
             Request::Cast { config } => Ok(self.cast.set_config(config)),
             Request::CastStatus => Ok(self.cast.status()),
             Request::CastCode => self.cast.tv_code(),
+            Request::Airplay { config } => Ok(self.airplay.set_config(config)),
+            Request::AirplayStatus => Ok(self.airplay.status()),
             Request::Proxy { config } => {
                 // Start a newly imported tunnel now, so `proxy import` shows
                 // whether it works (and macOS asks for the keychain now);
@@ -643,6 +654,7 @@ pub fn run() -> Result<()> {
         chrome: chrome::Backend::new(),
         duck: duck::Duck::new(duck::load()),
         cast: cast::Cast::new(cast::load()),
+        airplay: airplay::Airplay::new(airplay::load()),
         proxy: Mutex::default(),
         tunnels: Arc::default(),
         region_users: Arc::default(),
@@ -669,6 +681,8 @@ pub fn run() -> Result<()> {
     std::thread::spawn(move || duck::run(&duck_host.duck, &*duck_host));
     let cast_host = router.clone();
     std::thread::spawn(move || cast::run(&cast_host.cast, &*cast_host));
+    let airplay_host = router.clone();
+    std::thread::spawn(move || airplay::run(&airplay_host.airplay, &*airplay_host));
     log!(
         "tvctl server listening on {} (pid {})",
         socket.display(),

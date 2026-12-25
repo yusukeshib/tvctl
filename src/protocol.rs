@@ -58,6 +58,11 @@ pub enum Request {
     CastStatus,
     /// A code for the YouTube app's "Link with TV code".
     CastCode,
+    /// Apply AirPlay settings (already saved by the client); returns the status.
+    Airplay {
+        config: crate::airplay::Config,
+    },
+    AirplayStatus,
     /// Apply regional proxy settings (already saved by the client); returns the status.
     Proxy {
         config: crate::proxy::Config,
@@ -271,6 +276,13 @@ mod tests {
             },
             Request::CastStatus,
             Request::CastCode,
+            Request::Airplay {
+                config: crate::airplay::Config {
+                    enabled: true,
+                    name: "tv".into(),
+                },
+            },
+            Request::AirplayStatus,
             Request::Proxy {
                 config: crate::proxy::Config {
                     regions: [(

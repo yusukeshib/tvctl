@@ -1,0 +1,11 @@
+name = "airplay"
+description = "AirPlay screen mirroring from iPhone, iPad and Mac"
+domains = ["airplay.localhost"]
+opened_by = "tvctl airplay on"
+actions = ["volume"]
+notes = [
+  "Turn the receiver on with `tvctl airplay on`; devices then list this Mac in Screen Mirroring. Mirroring opens the player (replacing what it shows) and stopping it closes the window.",
+  "Playback is controlled on the device: there is no play, pause, seek or next. `volume`, `mute`, `unmute`, `window`, `fullscreen`, `screenshot` and `duck` work as for other services; the device's own volume applies on top.",
+  "Status has `client` and `model` (the connected device), `mirroring`, `video` {width, height} and `latency_ms` (how far behind the device the picture and sound play).",
+  "DRM-protected video (Netflix and other apps) is not sent by the device over screen mirroring.",
+]

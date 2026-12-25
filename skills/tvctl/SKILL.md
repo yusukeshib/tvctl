@@ -78,6 +78,7 @@ Quote URLs (`'...'`): `?` and `&` break in shells such as zsh.
 | Audio track | `tvctl audio list`, `tvctl audio ja` |
 | Volume | `tvctl volume 40`, `tvctl mute`, `tvctl unmute` |
 | Let phones cast YouTube to this Mac | `tvctl cast on` (shows up as `tvctl (<computer name>)` in the YouTube app's Cast menu; `--name` to change), `tvctl cast status`, `tvctl cast code` (for "Link with TV code"), `tvctl cast off` |
+| Let iPhones, iPads and Macs mirror their screen to this Mac | `tvctl airplay on` (shows up as `tvctl (<computer name>)` in Screen Mirroring; `--name` to change), `tvctl airplay status`, `tvctl airplay off` |
 | Use a service that only plays from one country (`region` in `tvctl plugins`, e.g. TVer: Japan) | `tvctl proxy status`; if its region has no reachable proxy, ask the user for a VPN's WireGuard config file for a server there (e.g. Proton VPN) and run `tvctl proxy import jp <file>`, or for a proxy URL and run `tvctl proxy set jp <url>` |
 | Lower the player while other audio plays | `tvctl duck on` (all other apps) or `tvctl duck on --apps ChatGPT --level 20`; `tvctl duck off`, `tvctl duck status`, `tvctl duck apps` (what plays now) |
 | Speed | `tvctl speed 1.5` |
@@ -109,6 +110,9 @@ that screen region. `tvctl <command> --help` describes every argument.
   `tvctl open` makes a new window.
 - A video cast from the YouTube app plays in the same window; `pause`, `seek`,
   `next`/`prev` etc. from the command line show in the app, and `open` replaces it.
+- A screen mirrored with AirPlay plays in the same window (`service` is
+  `airplay`); the device controls playback, so only `volume`/`mute`, window
+  commands and `screenshot` apply. `open` replaces it.
 
 ## 5. Logins (needs the user)
 
