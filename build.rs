@@ -82,16 +82,24 @@ fn build_uxplay() {
     }
     build.compile("uxplay");
 
+    // Only the archives go into a directory of their own: next to the dylibs
+    // in Homebrew's lib dirs the linker picks the dylibs.
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("static-libs");
+    std::fs::create_dir_all(&out).expect("creating OUT_DIR/static-libs");
     for (dir, name) in [
         (plist.join("lib"), "plist-2.0"),
         (openssl.join("lib"), "crypto"),
     ] {
-        if !dir.join(format!("lib{name}.a")).exists() {
-            panic!("{}/lib{name}.a not found", dir.display());
+        let file = format!("lib{name}.a");
+        let src = dir.join(&file);
+        if !src.exists() {
+            panic!("{} not found", src.display());
         }
-        println!("cargo:rustc-link-search=native={}", dir.display());
+        std::fs::copy(&src, out.join(&file))
+            .unwrap_or_else(|e| panic!("copying {}: {e}", src.display()));
         println!("cargo:rustc-link-lib=static={name}");
     }
+    println!("cargo:rustc-link-search=native={}", out.display());
     // libplist is C++ inside; dns_sd is in libSystem.
     println!("cargo:rustc-link-lib=c++");
 }
