@@ -1,0 +1,243 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AirPlay</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; }
+  #info { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #777; font: 28px -apple-system, BlinkMacSystemFont, sans-serif; text-align: center; }
+</style>
+</head>
+<body>
+<canvas id="video"></canvas>
+<div id="info">AirPlay</div>
+<audio id="audio"></audio>
+<script>
+"use strict";
+// tvctl's AirPlay player. The tvctl server sends the mirrored screen (H.264)
+// and decoded audio over /stream (format in src/airplay/stream.rs); times are
+// on this Mac's clock, so both play `latency` ms after the sender's time.
+// Audio goes through an <audio> element so tvctl's volume, mute and ducking
+// work as for other services.
+window.__airplay = (() => {
+  const canvas = document.getElementById("video");
+  const g = canvas.getContext("2d");
+  const info = document.getElementById("info");
+  const audioEl = document.getElementById("audio");
+  const now = () => performance.timeOrigin + performance.now();
+
+  let latency = 150;
+  const MAX_LATENCY = 600;
+  let lastBump = 0;
+  const state = { client: null, mirroring: false, width: 0, height: 0, frames: 0, lastMedia: 0 };
+
+  function late() {
+    const t = now();
+    if (latency < MAX_LATENCY && t - lastBump > 1000) {
+      latency += 25;
+      lastBump = t;
+    }
+  }
+
+  // --- audio
+  const ac = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
+  const senderGain = ac.createGain();
+  const dest = ac.createMediaStreamDestination();
+  senderGain.connect(dest);
+  audioEl.srcObject = dest.stream;
+  audioEl.play().catch(() => {});
+  let nextTime = 0;
+
+  function ctxTimeFor(wallMs) {
+    const ts = ac.getOutputTimestamp();
+    const perf = ts.performanceTime || performance.now();
+    const ctxNow = ts.contextTime || ac.currentTime;
+    return ctxNow + (wallMs - (performance.timeOrigin + perf)) / 1000;
+  }
+
+  function playAudio(time, samples) {
+    if (ac.state !== "running") ac.resume().catch(() => {});
+    if (audioEl.paused) audioEl.play().catch(() => {});
+    state.lastMedia = now();
+    const frames = samples.length / 2;
+    if (!frames) return;
+    const buf = ac.createBuffer(2, frames, 44100);
+    const l = buf.getChannelData(0), r = buf.getChannelData(1);
+    for (let i = 0; i < frames; i++) { l[i] = samples[2 * i]; r[i] = samples[2 * i + 1]; }
+    const earliest = ac.currentTime + 0.01;
+    let when = time > 0 ? ctxTimeFor(time + latency) : earliest;
+    // Back to back with the previous chunk unless the timing really moved.
+    if (nextTime && Math.abs(when - nextTime) < 0.03) when = nextTime;
+    if (when < earliest) {
+      if (time > 0) late();
+      if (nextTime > earliest && nextTime - earliest < 0.1) when = nextTime;
+      else return; // too late: drop it
+    }
+    if (when - ac.currentTime > 3) when = earliest; // clocks disagree
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.connect(senderGain);
+    src.start(when);
+    nextTime = when + frames / 44100;
+  }
+
+  // --- video
+  let decoder = null, codec = null, needKey = true;
+  const queue = [];
+
+  function hex(b) { return b.toString(16).padStart(2, "0"); }
+  // avc1 codec string from the SPS of an Annex-B access unit.
+  function spsCodec(d) {
+    for (let i = 0; i + 6 < d.length; i++) {
+      if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1 && (d[i + 3] & 0x1f) === 7) {
+        return `avc1.${hex(d[i + 4])}${hex(d[i + 5])}${hex(d[i + 6])}`;
+      }
+    }
+    return null;
+  }
+
+  function makeDecoder(c) {
+    if (decoder && decoder.state !== "closed") decoder.close();
+    decoder = new VideoDecoder({
+      output: (f) => {
+        queue.push(f);
+        while (queue.length > 8) queue.shift().close();
+      },
+      error: (e) => {
+        console.warn("airplay decoder:", e);
+        decoder = null; codec = null; needKey = true;
+      },
+    });
+    decoder.configure({ codec: c, optimizeForLatency: true });
+    codec = c;
+  }
+
+  function onVideo(time, key, data) {
+    state.lastMedia = now();
+    if (key) {
+      const c = spsCodec(data);
+      if (c && (c !== codec || !decoder || decoder.state === "closed")) {
+        try { makeDecoder(c); } catch (e) { console.warn(e); return; }
+      }
+    }
+    if (!decoder || decoder.state !== "configured") return;
+    if (needKey && !key) return;
+    needKey = false;
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: key ? "key" : "delta", timestamp: Math.round(time * 1000), data,
+      }));
+    } catch (e) {
+      console.warn(e);
+      needKey = true;
+    }
+  }
+
+  function draw(f) {
+    if (canvas.width !== f.displayWidth || canvas.height !== f.displayHeight) {
+      canvas.width = f.displayWidth;
+      canvas.height = f.displayHeight;
+    }
+    g.drawImage(f, 0, 0);
+    state.width = f.displayWidth;
+    state.height = f.displayHeight;
+    state.frames++;
+    f.close();
+    info.style.display = "none";
+  }
+
+  function render() {
+    requestAnimationFrame(render);
+    if (!queue.length) return;
+    const due = now() - latency;
+    let pick = null;
+    while (queue.length && (queue[0].timestamp === 0 || queue[0].timestamp / 1000 <= due)) {
+      if (pick) pick.close();
+      pick = queue.shift();
+    }
+    if (pick) draw(pick);
+  }
+  requestAnimationFrame(render);
+
+  // --- events and connection
+  function showInfo() {
+    if (state.frames && state.mirroring) return;
+    const name = state.client && state.client.name;
+    info.textContent = name ? `AirPlay: ${name}` : "AirPlay";
+    info.style.display = "flex";
+  }
+
+  function onEvent(e) {
+    switch (e.type) {
+      case "state":
+        state.client = e.client || null;
+        state.mirroring = !!e.mirroring;
+        if (!state.mirroring) {
+          state.frames = 0;
+          g.clearRect(0, 0, canvas.width, canvas.height);
+        }
+        showInfo();
+        break;
+      case "volume": {
+        const db = Number(e.db);
+        const frac = db <= -30 ? 0 : db >= 0 ? 1 : (db + 30) / 30;
+        senderGain.gain.setTargetAtTime(frac, ac.currentTime, 0.02);
+        break;
+      }
+      case "flush":
+        if (e.video) {
+          needKey = true;
+          while (queue.length) queue.shift().close();
+        } else {
+          nextTime = 0;
+        }
+        break;
+    }
+  }
+
+  function connect() {
+    const ws = new WebSocket(`ws://${location.host}/stream`);
+    ws.binaryType = "arraybuffer";
+    ws.onclose = () => setTimeout(connect, 1000);
+    ws.onmessage = (m) => {
+      if (typeof m.data === "string") return onEvent(JSON.parse(m.data));
+      const dv = new DataView(m.data);
+      const kind = dv.getUint8(0);
+      const time = dv.getFloat64(1, true);
+      if (kind === 1) onVideo(time, dv.getUint8(9) === 1, new Uint8Array(m.data, 10));
+      else if (kind === 2) playAudio(time, new Float32Array(m.data.slice(9)));
+    };
+  }
+  connect();
+
+  function status() {
+    const receiving = now() - state.lastMedia < 3000;
+    const c = state.client;
+    return {
+      loaded: true,
+      url: location.href,
+      title: c ? `AirPlay: ${c.name}` : "AirPlay",
+      state: receiving ? "playing" : "waiting",
+      volume: Math.round(audioEl.volume * 100),
+      muted: audioEl.muted,
+      client: c ? c.name : null,
+      model: c ? c.model : null,
+      mirroring: state.mirroring,
+      video: state.frames ? { width: state.width, height: state.height } : null,
+      latency_ms: latency,
+    };
+  }
+
+  function setVolume(level, muted) {
+    if (level != null) audioEl.volume = Math.max(0, Math.min(100, level)) / 100;
+    if (muted != null) audioEl.muted = muted;
+    else if (level != null && level > 0) audioEl.muted = false;
+  }
+
+  return { status, setVolume };
+})();
+</script>
+</body>
+</html>

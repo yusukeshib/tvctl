@@ -217,6 +217,29 @@ pub fn cast_code() -> Result<Value> {
     send(&Request::CastCode)
 }
 
+/// `airplay on/off`: saves the settings and applies them to a running server
+/// (a server started later reads them).
+pub fn airplay_set(config: crate::airplay::Config) -> Result<Value> {
+    crate::airplay::save(&config)?;
+    if is_running() {
+        let status = send(&Request::Airplay { config })?;
+        if let Some(e) = status["error"].as_str() {
+            bail!("the AirPlay receiver could not start: {e}");
+        }
+        Ok(status)
+    } else {
+        Ok(crate::airplay::offline_status(&config))
+    }
+}
+
+pub fn airplay_status() -> Result<Value> {
+    if is_running() {
+        send(&Request::AirplayStatus)
+    } else {
+        Ok(crate::airplay::offline_status(&crate::airplay::load()))
+    }
+}
+
 /// `proxy set/remove`: saves the settings and applies them to a running server.
 /// WireGuard configs of regions that no longer use them leave the keychain.
 pub fn proxy_set(config: crate::proxy::Config) -> Result<Value> {

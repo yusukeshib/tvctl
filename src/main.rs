@@ -6,6 +6,7 @@ macro_rules! log {
 }
 
 mod activate;
+mod airplay;
 mod auth;
 mod blackout;
 mod cast;
@@ -15,6 +16,7 @@ mod duck;
 mod keychain;
 mod layout;
 mod logging;
+mod player_host;
 mod plugin;
 mod protocol;
 mod proxy;
@@ -255,6 +257,12 @@ enum Cmd {
         #[command(subcommand)]
         action: CastCmd,
     },
+    /// Let iPhones, iPads and Macs mirror their screen to this Mac: it appears in
+    /// Screen Mirroring (AirPlay), and the mirrored screen plays in the player window.
+    Airplay {
+        #[command(subcommand)]
+        action: AirplayCmd,
+    },
     /// Proxies for services that only play from one country (`region` in
     /// `tvctl plugins`, e.g. TVer in Japan).
     Proxy {
@@ -359,6 +367,29 @@ enum CastCmd {
     /// Get a code for the YouTube app's "Link with TV code" (Settings > Watch on
     /// TV), for devices that do not find this Mac on their own.
     Code,
+}
+
+#[derive(Subcommand)]
+enum AirplayCmd {
+    /// Turn the AirPlay receiver on (saved; the receiver runs while the server
+    /// runs, so start it with `tvctl server up`).
+    ///
+    /// Devices on the same network then list this Mac in Screen Mirroring.
+    /// Mirroring plays in the player window, replacing what it shows, and
+    /// stopping it on the device closes the window. Audio AirPlay (music) plays
+    /// too. Playback is controlled on the device; `volume`, `mute`, `window`,
+    /// `fullscreen`, `screenshot` and `duck` work as for other services.
+    On {
+        /// Name shown in Screen Mirroring. Default: the saved name, or
+        /// "tvctl (<computer name>)".
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Turn the AirPlay receiver off.
+    Off,
+    /// Show whether the receiver runs, connected devices (`clients`), whether
+    /// a device mirrors and whether the player shows it.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -478,6 +509,8 @@ enum Plan {
     CastSet(cast::Config),
     CastStatus,
     CastCode,
+    AirplaySet(airplay::Config),
+    AirplayStatus,
     ProxySet(proxy::Config),
     ProxyImport(String, std::path::PathBuf),
     ProxyStatus,
@@ -550,6 +583,25 @@ fn plan(cmd: Cmd) -> Result<Plan> {
                 }),
                 CastCmd::Status => Plan::CastStatus,
                 CastCmd::Code => Plan::CastCode,
+            });
+        }
+        Cmd::Airplay { action } => {
+            return Ok(match action {
+                AirplayCmd::On { name } => {
+                    let name = airplay::name_or_saved(name).trim().to_string();
+                    if name.is_empty() {
+                        return Err(anyhow!("--name must not be empty"));
+                    }
+                    Plan::AirplaySet(airplay::Config {
+                        enabled: true,
+                        name,
+                    })
+                }
+                AirplayCmd::Off => Plan::AirplaySet(airplay::Config {
+                    enabled: false,
+                    ..airplay::load()
+                }),
+                AirplayCmd::Status => Plan::AirplayStatus,
             });
         }
         Cmd::Duck { action } => {
@@ -721,6 +773,8 @@ fn run(cmd: Cmd) -> Result<Value> {
         Plan::CastSet(config) => client::cast_set(config),
         Plan::CastStatus => client::cast_status(),
         Plan::CastCode => client::cast_code(),
+        Plan::AirplaySet(config) => client::airplay_set(config),
+        Plan::AirplayStatus => client::airplay_status(),
         Plan::ProxySet(config) => client::proxy_set(config),
         Plan::ProxyImport(region, file) => client::proxy_import(&region, &file),
         Plan::ProxyStatus => client::proxy_status(),

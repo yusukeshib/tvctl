@@ -35,6 +35,10 @@ pub struct Manifest {
     /// handled by this plugin.
     #[serde(default)]
     pub examples: Vec<String>,
+    /// The command that opens this plugin's pages (e.g. `tvctl airplay`) when
+    /// they are not opened by URL; `tvctl open` refuses its URLs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
     /// Notes for agents and users: limits, accepted values, login hints.
     #[serde(default)]
     pub notes: Vec<String>,
@@ -306,6 +310,7 @@ impl Plugin {
             "description": m.description,
             "domains": m.domains,
             "examples": m.examples,
+            "opened_by": m.opened_by,
             "actions": m.actions,
             "login": login,
             "region": m.region.as_ref().map(|r| serde_json::json!({
@@ -534,7 +539,9 @@ impl Registry {
                 "  {:<12} {} ({login}{region})\n",
                 m.name, m.description
             ));
-            if let Some(e) = m.examples.first() {
+            if let Some(cmd) = &m.opened_by {
+                s.push_str(&format!("  {:<12} opened by `{cmd}`\n", ""));
+            } else if let Some(e) = m.examples.first() {
                 s.push_str(&format!("  {:<12} e.g. tvctl open '{e}'\n", ""));
             }
         }
@@ -781,7 +788,7 @@ mod tests {
             assert!(p.file(ADAPTER).is_some(), "{} lacks {ADAPTER}", p.name());
             // Agents learn services from `tvctl --help` / `tvctl plugins`.
             assert!(
-                !p.manifest.examples.is_empty(),
+                !p.manifest.examples.is_empty() || p.manifest.opened_by.is_some(),
                 "{} has no examples",
                 p.name()
             );
@@ -966,7 +973,7 @@ mod tests {
         assert!(yt["login"].get("sites").is_none());
         let e = r.describe("hulu").unwrap_err().to_string();
         assert!(
-            e.contains("no plugin named \"hulu\" (plugins: crunchyroll, netflix, primevideo, spotify, tver, youtube)"),
+            e.contains("no plugin named \"hulu\" (plugins: airplay, crunchyroll, netflix, primevideo, spotify, tver, youtube)"),
             "{e}"
         );
         let help = r.help_section();

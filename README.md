@@ -13,6 +13,7 @@ macOS only for now.
 ## Install
 
 ```sh
+brew install libplist openssl@3   # for the AirPlay receiver (linked statically)
 cargo install tvctl        # or, from a checkout: cargo install --path .
 ```
 
@@ -289,6 +290,36 @@ tvctl cast off
 - Settings are in `cast.json` and the receiver's ids in `cast-state.json` in
   the data directory.
 
+## AirPlay screen mirroring
+
+`tvctl airplay on` makes this Mac an AirPlay receiver: iPhones, iPads and Macs
+on the same network list it (as `tvctl (<computer name>)`, or `--name`) in
+Screen Mirroring. The mirrored screen and its sound play in the player window
+(replacing what it shows); stopping mirroring on the device closes it. Audio
+AirPlay (music) plays there too. Playback is controlled on the device;
+`volume`, `mute`, `window`, `fullscreen`, `screenshot` and `duck` work as for
+other services, and the device's volume applies on top. Opening something
+else with `tvctl open` takes the window over; the next mirroring opens it again.
+
+```sh
+tvctl airplay on            # saved; the receiver runs while the server runs
+tvctl airplay on --name "Living room"
+tvctl airplay status        # running, clients, mirroring, in_player, video size
+tvctl airplay off
+```
+
+- The receiver is UxPlay's AirPlay library (`vendor/uxplay`, GPL-3.0),
+  compiled into tvctl; it runs in the tvctl server alongside macOS's own
+  AirPlay receiver (its own name, device id and ports). Video (H.264) is
+  decoded in the player page with WebCodecs, audio (AAC-ELD, ALAC, AAC) with
+  AudioToolbox. Picture and sound play `latency_ms` behind the device
+  (150 ms, raised automatically while data arrives late).
+- macOS may ask to allow incoming connections. DRM-protected video is not
+  sent over screen mirroring by the device.
+- Settings are in `airplay.json`, the receiver's device id in
+  `airplay-state.json` and its pairing key in `airplay-key.pem` in the data
+  directory. `TVCTL_AIRPLAY_TRACE=1` logs the receiver's work.
+
 ## Blackout
 
 In fullscreen, the mouse cursor hides after 10 seconds without movement.
@@ -410,6 +441,9 @@ Each service is a directory `plugins/<name>/`:
     values, ads, login hints). `tvctl --help` lists every installed service with
     its first example, and `tvctl plugins <name>` shows the rest, so agent
     instructions (`skills/tvctl/SKILL.md`) need no per-service text.
+  - `opened_by`: for pages a tvctl command opens rather than a URL (the
+    built-in `airplay`): the command, shown instead of an example; `tvctl
+    open` refuses the plugin's URLs.
   - `actions`: supported player actions. The server refuses other actions with
     an error listing the supported ones, and `tvctl plugins` shows them, so
     agents can check before calling.

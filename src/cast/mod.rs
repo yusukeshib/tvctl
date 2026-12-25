@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth;
-use crate::protocol::PlayerAction;
+use crate::player_host::{Host, default_name};
 
 /// Whether `TVCTL_CAST_TRACE` asks for a log of the cast traffic.
 fn tracing() -> bool {
@@ -32,29 +32,6 @@ fn trace(line: std::fmt::Arguments) {
 
 /// Name used before names included the computer's name.
 const OLD_DEFAULT_NAME: &str = "tvctl";
-
-/// The computer's name (System Settings > General > Sharing), if known.
-fn computer_name() -> Option<String> {
-    let out = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()?;
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !name.is_empty()).then_some(name)
-}
-
-fn name_for(computer: Option<&str>) -> String {
-    match computer {
-        Some(c) => format!("tvctl ({c})"),
-        None => OLD_DEFAULT_NAME.to_string(),
-    }
-}
-
-/// Default name in the Cast menu: `tvctl (<computer name>)`, so several Macs
-/// can be told apart.
-pub fn default_name() -> String {
-    name_for(computer_name().as_deref())
-}
 
 /// The name the receiver uses for `config` (old or missing names get the default).
 fn effective_name(config: &Config) -> String {
@@ -165,42 +142,6 @@ pub fn offline_status(config: &Config) -> Value {
         "in_player": false,
         "video_id": null,
     })
-}
-
-/// Why the server could not do what the receiver asked.
-#[derive(Debug, Clone, PartialEq)]
-pub enum HostError {
-    /// The player no longer shows the cast video (closed, or something else was
-    /// opened in it).
-    Gone,
-    Failed(String),
-}
-
-impl std::fmt::Display for HostError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            HostError::Gone => write!(f, "the player no longer shows the cast video"),
-            HostError::Failed(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-/// What the receiver needs from the server: the tvctl player. `open` shows a
-/// URL in the player and returns a token for what it shows; `player` and
-/// `close` act only while the player still shows that. With `expect`, `open`
-/// only replaces content `expect` (else `Gone`); without, it takes the player
-/// over whatever it shows. With `fullscreen`, the window goes fullscreen;
-/// otherwise it stays as it is.
-pub trait Host: Sync {
-    fn open(
-        &self,
-        url: &str,
-        start: f64,
-        expect: Option<u64>,
-        fullscreen: bool,
-    ) -> Result<(u64, Value), HostError>;
-    fn player(&self, token: u64, action: PlayerAction) -> Result<Value, HostError>;
-    fn close(&self, token: u64) -> Result<(), HostError>;
 }
 
 /// Live state for `cast status`.
@@ -384,13 +325,6 @@ mod tests {
         };
         save_in(dir.path(), &c).unwrap();
         assert_eq!(load_from(dir.path()), c);
-    }
-
-    #[test]
-    fn default_names() {
-        assert_eq!(name_for(Some("Studio")), "tvctl (Studio)");
-        assert_eq!(name_for(None), "tvctl");
-        assert!(default_name().starts_with("tvctl"));
     }
 
     #[test]
