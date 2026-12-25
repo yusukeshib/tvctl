@@ -100,6 +100,14 @@ fn start() -> Result<()> {
         .context("opening server log")?;
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("__serve");
+    // The server outlives the directory it was started from (often a
+    // workspace that is deleted later). Chrome, which it starts, fails to
+    // hand a URL to its running instance from a deleted directory (exit 21),
+    // so the server runs from `/`; relative paths in its environment are
+    // resolved here, against the directory they were meant for.
+    let cwd = std::env::current_dir().context("reading the current directory")?;
+    cmd.current_dir("/")
+        .envs(absolute_path_env(&cwd, |name| std::env::var_os(name)));
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log)
@@ -114,6 +122,40 @@ fn start() -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     }
     bail!("server did not start; see {}", log_path().display())
+}
+
+/// Environment variables holding paths that the server reads.
+const PATH_ENV: &[&str] = &[
+    "TVCTL_SOCKET",
+    "TVCTL_DATA_DIR",
+    "TVCTL_PLUGIN_DIR",
+    "TVCTL_CHROME",
+    "TVCTL_TEST_SECRETS_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "HOME",
+];
+
+/// The path variables of [`PATH_ENV`] that are relative, made absolute
+/// against `cwd`. A bare `TVCTL_CHROME` (no `/`) is a command looked up in
+/// `PATH` and stays as it is.
+fn absolute_path_env(
+    cwd: &Path,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'static str, PathBuf)> {
+    PATH_ENV
+        .iter()
+        .filter_map(|&name| {
+            let value = PathBuf::from(get(name)?);
+            if value.as_os_str().is_empty() || value.is_absolute() {
+                return None;
+            }
+            if name == "TVCTL_CHROME" && value.components().count() == 1 {
+                return None;
+            }
+            Some((name, cwd.join(value)))
+        })
+        .collect()
 }
 
 /// How long `server up` waits for the cast receiver (it signs in to YouTube first).
@@ -383,6 +425,30 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("parsing")
+        );
+    }
+
+    #[test]
+    fn relative_path_env_is_made_absolute() {
+        let env = |name: &str| {
+            match name {
+                "TVCTL_SOCKET" => Some("run/t.sock"),
+                "TVCTL_DATA_DIR" => Some("/abs/data"),
+                "TVCTL_CHROME" => Some("chromium"),
+                "XDG_CONFIG_HOME" => Some(""),
+                "HOME" => Some("/Users/me"),
+                _ => None,
+            }
+            .map(Into::into)
+        };
+        assert_eq!(
+            absolute_path_env(Path::new("/work"), env),
+            vec![("TVCTL_SOCKET", PathBuf::from("/work/run/t.sock"))]
+        );
+        let chrome = |name: &str| (name == "TVCTL_CHROME").then(|| "bin/chrome".into());
+        assert_eq!(
+            absolute_path_env(Path::new("/work"), chrome),
+            vec![("TVCTL_CHROME", PathBuf::from("/work/bin/chrome"))]
         );
     }
 
