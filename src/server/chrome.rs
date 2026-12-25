@@ -437,7 +437,8 @@ impl Backend {
                     // The debugging port sets navigator.webdriver, and YouTube
                     // then serves empty captions (clearing it from the page is
                     // not enough). --test-type keeps Chrome from warning about
-                    // the flag.
+                    // the flag (it is also passed when opening a window; see
+                    // `try_new_window`).
                     "--disable-blink-features=AutomationControlled",
                     "--test-type",
                     "--no-startup-window",
@@ -570,7 +571,11 @@ impl Backend {
         } else {
             "--new-window".to_string()
         };
-        let mut args = vec![window_arg.as_str()];
+        // The running Chrome decides whether to show its startup infobars from
+        // this command line, not its own: without --test-type here, the first
+        // window after Chrome starts shows the warning about
+        // --disable-blink-features.
+        let mut args = vec![window_arg.as_str(), "--test-type"];
         if !app {
             args.push(url);
         }
