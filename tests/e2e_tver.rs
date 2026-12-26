@@ -47,11 +47,24 @@ fn episode(env: &Env) -> (String, String) {
     };
     // Episodes carry their broadcaster and dates, so a caller can pick the latest one.
     common::assert_search_results(&r["results"]);
+    // The show the query names comes first, then its episodes, newest first.
+    assert_eq!(results[0]["kind"], "series", "{r}");
+    common::assert_search_finds(&r["results"], SERIES_QUERY, 1);
+    let dates: Vec<&str> = results
+        .iter()
+        .filter(|x| x["kind"] == "episode" && x["series"] == results[0]["title"])
+        .filter_map(|x| x["published"].as_str())
+        .collect();
+    assert!(!dates.is_empty(), "no dated episode in {r}");
+    assert!(
+        dates.is_sorted_by(|a, b| a >= b),
+        "not newest first: {dates:?}"
+    );
     for e in results.iter().filter(|x| x["kind"] == "episode") {
-        let published = e["published"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no published in {e}"));
-        assert_eq!(published.len(), 10, "published {published}");
+        // Trailers and extras have no broadcast date.
+        if let Some(published) = e["published"].as_str() {
+            assert_eq!(published.len(), 10, "published {published}");
+        }
         let until = e["available_until"]
             .as_str()
             .unwrap_or_else(|| panic!("no available_until in {e}"));

@@ -1,10 +1,13 @@
 // tvctl search netflix: titles on the search page.
 // Runs as the body of `async (limit, kind, sort) => { ... }` (the service's search has no sort);
-// returns [{kind, title, url}]: its result cards show no date, maker or duration.
+// returns [{kind, title, url, other_title?, type?, published?, genre?, description?}]. The cards only have
+// titles; the rest is from each title's public page (other_title: its name there, published: Netflix's date).
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const searchUrl = location.href;
 const deadline = Date.now() + 15000;
-const cards = () => [...document.querySelectorAll('a[href*="/watch/"], a[href*="jbv="], a[href*="/title/"]')];
+// Result cards open the title over the search page (`/search?q=...&jbv=<id>`). Other title links are
+// not results: the notifications menu has some, and they are there before the results.
+const cards = () => [...document.querySelectorAll('a[href*="jbv="]')];
 const profileSelector = '[data-uia^="profile-selector+tile"], [data-uia="profile-link"]';
 const gate = () => document.querySelector(`[data-uia="profile-gate-screen"], ${profileSelector}`);
 while (Date.now() < deadline && cards().length === 0 && !gate()) await sleep(150);
@@ -39,4 +42,27 @@ for (const a of cards()) {
   results.push({ kind: "title", title, url: `https://www.netflix.com/title/${id}` });
   if (results.length >= limit) break;
 }
+// The signed-in page has no metadata, the public one does (schema.org JSON).
+const p2 = (s) => s.padStart(2, "0");
+await Promise.all(
+  results.map(async (r) => {
+    try {
+      const res = await fetch(new URL(r.url).pathname, { credentials: "omit", signal: AbortSignal.timeout(6000) });
+      if (!res.ok) return;
+      const page = new DOMParser().parseFromString(await res.text(), "text/html");
+      const m = JSON.parse(page.querySelector('script[type="application/ld+json"]').textContent);
+      const date = (m.dateCreated || "").match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+      const fields = {
+        other_title: m.name !== r.title ? m.name : undefined,
+        type: { TVSeries: "series", Movie: "movie" }[m["@type"]],
+        published: date ? `${date[1]}-${p2(date[2])}-${p2(date[3])}` : undefined,
+        genre: m.genre,
+        description: m.description?.slice(0, 200),
+      };
+      for (const [k, v] of Object.entries(fields)) if (v) r[k] = v;
+    } catch {
+      // Best effort: the result stays usable without it.
+    }
+  }),
+);
 return results;

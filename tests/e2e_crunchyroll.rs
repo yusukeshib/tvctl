@@ -203,3 +203,24 @@ fn crunchyroll_urls() {
     assert!(p(&v, "episode")["title"].is_string(), "{v}");
     env.ok(&["close"]);
 }
+
+/// Results belong to the query: two different queries each find their own title.
+#[test]
+#[ignore]
+fn search_matches_the_query() {
+    if std::env::var_os("TVCTL_E2E_PROFILE").is_none() {
+        eprintln!("skipped: set TVCTL_E2E_PROFILE to a logged-in tvctl data dir");
+        return;
+    }
+    let env = Env::with_profile();
+    env.up();
+    for (query, name) in [("Frieren", "Frieren"), ("YOASOBI", "YOASOBI")] {
+        let r = env.ok(&["search", "crunchyroll", query, "--limit", "5"]);
+        common::assert_search_results(&r["results"]);
+        common::assert_search_finds(&r["results"], name, 3);
+        for x in r["results"].as_array().unwrap() {
+            // A music video's URL keeps its id.
+            assert!(!x["url"].as_str().unwrap().ends_with("/musicvideo"), "{x}");
+        }
+    }
+}
