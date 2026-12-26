@@ -135,7 +135,11 @@ Results are in the service's own order: its relevance, or with `--sort` another
 order the service's search offers (`date`: newest first, `popular`, `rating`).
 Only YouTube offers one (`popular`, its "Sort by: Popularity"); the search
 pages of the others have no sort, and YouTube no longer sorts by upload date.
-An order a service does not offer is an error; tvctl never reorders results.
+An order a service does not offer is an error. Two services get their newest
+items first instead of the bare search order: when the query names a TVer show,
+its series comes first, followed by its episodes, newest first; when YouTube
+answers with a channel, up to half of the results are that channel's newest
+videos (`latest`).
 
 Every result has `kind`, `title` and `url`. The other fields have the same name
 and format in every service, and are left out where the service's results do
@@ -143,15 +147,21 @@ not show them:
 
 | Field | Format | From |
 |---|---|---|
-| `by` | text | YouTube channel, Spotify artist or owner, TVer broadcaster |
-| `series` | text | the show of a TVer or Spotify episode |
-| `published` | `YYYY-MM-DD`, or `YYYY-MM` / `YYYY` when the service shows no more | YouTube upload (from "6 days ago"), TVer broadcast, Spotify episode release, Spotify album year |
-| `duration` | seconds | YouTube videos, Spotify tracks and episodes |
+| `by` | text | YouTube channel, Spotify artist or owner, TVer broadcaster, Crunchyroll music artist |
+| `series` | text | the show of a TVer, Spotify or Crunchyroll episode |
+| `season`, `episode` | text | Crunchyroll episodes |
+| `episodes` | count | TVer series: how many episodes can be played |
+| `published` | `YYYY-MM-DD`, or `YYYY-MM` / `YYYY` when the service shows no more | YouTube upload (from "6 days ago"), TVer broadcast, Spotify episode release, Spotify album year, Netflix's date for the title, Prime Video release year, Crunchyroll launch, air or release date |
+| `duration` | seconds | YouTube, TVer and Crunchyroll videos, Spotify tracks and episodes |
 | `views` | count | YouTube |
 | `live` | `true` | YouTube streams live now |
+| `latest` | `true` | one of the newest videos of the YouTube channel the query names |
+| `description` | text, shortened | all but Spotify |
+| `type`, `genre` | text | Netflix (`type`: series or movie) |
+| `other_title` | text | Netflix: the title's name on its public page, when different |
+| `availability` | text | Prime Video: included with Prime, rent, buy, ... |
 | `available_until` | ISO 8601 date and time | end of streaming of a TVer episode |
 
-Netflix, Prime Video and Crunchyroll results show none of them.
 Netflix search picks the first non-Kids profile when Netflix asks who is watching.
 
 Player, `search`, `auth` and `cast code` commands need the background server. Start it

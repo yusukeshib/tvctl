@@ -202,3 +202,23 @@ fn netflix_urls() {
     assert!(p(&v, "episode")["title"].is_string(), "{v}");
     env.ok(&["close"]);
 }
+
+/// Results belong to the query: two different queries each find their own title.
+#[test]
+#[ignore]
+fn search_matches_the_query() {
+    if std::env::var_os("TVCTL_E2E_PROFILE").is_none() {
+        eprintln!("skipped: set TVCTL_E2E_PROFILE to a logged-in tvctl data dir");
+        return;
+    }
+    let env = Env::with_profile();
+    env.up();
+    for (query, name) in [
+        ("Squid Game", "Squid Game"),
+        ("Stranger Things", "Stranger Things"),
+    ] {
+        let r = env.ok(&["search", "netflix", query, "--limit", "5"]);
+        common::assert_search_results(&r["results"]);
+        common::assert_search_finds(&r["results"], name, 3);
+    }
+}

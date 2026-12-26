@@ -95,8 +95,14 @@ fn build_uxplay() {
         if !src.exists() {
             panic!("{} not found", src.display());
         }
-        std::fs::copy(&src, out.join(&file))
-            .unwrap_or_else(|e| panic!("copying {}: {e}", src.display()));
+        // Homebrew's archives are read-only and the copy keeps that mode, so a
+        // rebuild cannot overwrite the last copy: remove it first.
+        let dst = out.join(&file);
+        if dst.exists() {
+            std::fs::remove_file(&dst)
+                .unwrap_or_else(|e| panic!("removing {}: {e}", dst.display()));
+        }
+        std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copying {}: {e}", src.display()));
         println!("cargo:rustc-link-lib=static={name}");
     }
     println!("cargo:rustc-link-search=native={}", out.display());

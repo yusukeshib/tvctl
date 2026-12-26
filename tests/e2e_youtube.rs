@@ -169,6 +169,11 @@ fn youtube_search() {
         v["by"].is_string() && v["published"].is_string() && v["duration"].is_u64(),
         "{v}"
     );
+    // A channel's name brings its newest videos first.
+    let r = env.ok(&["search", "youtube", "HikakinTV", "--limit", "6"]);
+    common::assert_search_results(&r["results"]);
+    let first = &r["results"][0];
+    assert!(first["latest"] == true && first["by"] == "HikakinTV", "{r}");
     // YouTube's own "Sort by: Popularity".
     let r = env.ok(&[
         "search", "youtube", "TED talk", "--sort", "popular", "--limit", "3",

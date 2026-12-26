@@ -6,13 +6,23 @@
 // (YYYY-MM-DD for episodes, YYYY for albums), duration in seconds (tracks, episodes).
 const pattern = /^\/(?:intl-[a-z-]+\/)?(track|album|artist|playlist|episode|show)\/([A-Za-z0-9]+)/;
 const links = () =>
-  [...document.querySelectorAll("main a[href]")].filter((a) => pattern.test(new URL(a.href, location.href).pathname));
+  [...document.querySelectorAll("main a[href]")].filter(
+    // The page's footer has a playlist link of its own.
+    (a) => pattern.test(new URL(a.href, location.href).pathname) && !a.classList.contains("masthead-footer-link"),
+  );
 const deadline = Date.now() + 15000;
 let last = -1;
-// Wait for results, then until the list stops growing.
+let shown = 0;
+// Wait for results (of the kind asked for: shows and episodes share a page, and one list comes before
+// the other), then until the list stops growing. Other results alone are waited on for 5 s.
+const wanted = () => links().filter((a) => !kind || new URL(a.href, location.href).pathname.match(pattern)[1] === kind);
 while (Date.now() < deadline) {
-  const n = links().length;
+  const n = wanted().length;
   if (n > 0 && n === last) break;
+  if (n === 0 && links().length > 0) {
+    shown ||= Date.now();
+    if (Date.now() - shown > 5000) break;
+  }
   last = n;
   await new Promise((r) => setTimeout(r, n > 0 ? 300 : 150));
 }
@@ -76,7 +86,8 @@ for (const a of links()) {
   const row = a.closest(
     '[role="row"], [data-encore-id="card"], [data-testid="top-result-card"], [data-testid*="episode"]',
   );
-  const by = row
+  // An artist's row can name other artists (a duo's track beside it): they are not its maker.
+  const by = row && type !== "artist"
     ? [...row.querySelectorAll('a[href*="/artist/"], a[href*="/user/"]')]
         .filter((b) => b !== a)
         .map((b) => b.textContent.trim())

@@ -21,8 +21,8 @@ track = "https://open.spotify.com/search/{query}/tracks"
 album = "https://open.spotify.com/search/{query}/albums"
 artist = "https://open.spotify.com/search/{query}/artists"
 playlist = "https://open.spotify.com/search/{query}/playlists"
-episode = "https://open.spotify.com/search/{query}/episodes"
-show = "https://open.spotify.com/search/{query}/shows"
+episode = "https://open.spotify.com/search/{query}/podcastAndEpisodes"
+show = "https://open.spotify.com/search/{query}/podcastAndEpisodes"
 
 [auth]
 required = true

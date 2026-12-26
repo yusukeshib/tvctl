@@ -180,6 +180,11 @@ fn spotify_search() {
         ep["series"].is_string() && ep["published"].is_string() && ep["duration"].is_u64(),
         "{ep}"
     );
+    let shows = env.ok(&[
+        "search", "spotify", "Rebuild", "--kind", "show", "--limit", "3",
+    ]);
+    common::assert_search_results(&shows["results"]);
+    common::assert_search_finds(&shows["results"], "Rebuild", 3);
     let e = env.err(&["search", "spotify", "x", "--sort", "date"]);
     assert!(e.contains("no sort order"), "{e}");
 }

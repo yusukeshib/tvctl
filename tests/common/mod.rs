@@ -206,12 +206,13 @@ pub fn assert_search_results(results: &Value) {
     for r in list {
         for (key, v) in r.as_object().unwrap() {
             let ok = match key.as_str() {
-                "kind" | "title" | "url" | "by" | "series" => {
+                "kind" | "title" | "url" | "by" | "series" | "season" | "episode"
+                | "description" | "genre" | "type" | "other_title" | "availability" => {
                     v.as_str().is_some_and(|s| !s.is_empty())
                 }
                 "published" => v.as_str().is_some_and(is_date),
-                "duration" | "views" => v.is_u64(),
-                "live" => v == &Value::Bool(true),
+                "duration" | "views" | "episodes" => v.is_u64(),
+                "live" | "latest" => v == &Value::Bool(true),
                 "available_until" => v.as_str().is_some_and(|s| {
                     s.len() >= 20 && is_date(&s[..10]) && s.as_bytes()[10] == b'T'
                 }),
@@ -223,6 +224,20 @@ pub fn assert_search_results(results: &Value) {
             assert!(r[key].is_string(), "no {key} in {r}");
         }
     }
+}
+
+/// Some result among the first `within` is named like `name` (in `title`, `other_title`, `series` or
+/// `by`): the results belong to the query, not to whatever else the page shows.
+pub fn assert_search_finds(results: &Value, name: &str, within: usize) {
+    let name = name.to_lowercase();
+    let found = results.as_array().unwrap().iter().take(within).any(|r| {
+        ["title", "other_title", "series", "by"].iter().any(|k| {
+            r[*k]
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains(&name))
+        })
+    });
+    assert!(found, "no {name:?} in the first {within} of {results}");
 }
 
 pub fn is_png(path: &Path) -> bool {
