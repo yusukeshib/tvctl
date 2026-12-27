@@ -938,18 +938,19 @@ fn hover_does_not_reach_the_site() {
             document.body.append(b);
         } 1",
     ]);
-    let hovered = |cls: &str| {
-        let script = format!("document.querySelector('.{cls}').matches(':hover')");
+    // What `:hover` goes by; it is never set by the mouse of DevTools.
+    let under = |x: u32| {
+        let script = format!("document.elementFromPoint({x}, 150).className");
         env.ok(&["__eval", &script])
     };
     let seen = || env.ok(&["__eval", "window.seen"]);
     mouse(&env, "mouseMoved", 140.0, 140.0);
     mouse(&env, "mouseMoved", 150.0, 150.0);
-    assert_eq!(hovered("logo"), false);
+    assert_eq!(under(150), "");
     mouse(&env, "mouseMoved", 250.0, 150.0);
     assert_eq!(seen(), json!([]));
     mouse(&env, "mouseMoved", 350.0, 150.0);
-    assert_eq!(hovered("x-skip-ad-button"), true);
+    assert_eq!(under(350), "x-skip-ad-button");
     mouse(&env, "mousePressed", 350.0, 150.0);
     mouse(&env, "mouseReleased", 350.0, 150.0);
     let seen = seen();
@@ -963,7 +964,7 @@ fn hover_does_not_reach_the_site() {
         "for (const s of document.querySelectorAll('html > style')) s.remove(); 1",
     ]);
     mouse(&env, "mouseMoved", 150.0, 150.0);
-    assert_eq!(hovered("logo"), false);
+    assert_eq!(under(150), "");
 }
 
 /// The control bar: shown by the mouse, runs every kind of action.
