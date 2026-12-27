@@ -20,6 +20,7 @@ pub struct Env {
 }
 
 const FAKE_JS: &str = include_str!("../fixtures/fake/chrome.js");
+const FAKE_SEARCH_JS: &str = include_str!("../fixtures/fake/search.js");
 
 impl Env {
     /// Isolated environment with the fake plugin installed.
@@ -29,6 +30,7 @@ impl Env {
         let plugin = dir.path().join("plugins/fake");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(plugin.join("chrome.js"), FAKE_JS).unwrap();
+        std::fs::write(plugin.join("search.js"), FAKE_SEARCH_JS).unwrap();
         std::fs::write(
             plugin.join("plugin.toml"),
             format!(
@@ -43,6 +45,10 @@ cookie_url = "{site}"
 logged_in_cookies = ["fake_login"]
 # The fake login page closes its own window; a plain Chrome would keep running.
 login_mode = "controlled"
+
+[search]
+url = "{site}/search?q={{query}}"
+kinds = ["video"]
 "#
             ),
         )
@@ -185,14 +191,24 @@ fn start_site() -> String {
                         "Set-Cookie: fake_login=1; Path=/; Max-Age=3600\r\n",
                         "<html><body>logged in<script>setTimeout(() => window.close(), 300)</script></body></html>",
                     )
+                } else if path.ends_with(".svg") {
+                    (
+                        "",
+                        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 9\"><rect width=\"16\" height=\"9\" fill=\"#357\"/><circle cx=\"8\" cy=\"5\" r=\"3\" fill=\"#fc6\"/></svg>",
+                    )
                 } else {
                     (
                         "",
                         "<html><body style=\"background:#a27\"><h1>fake site</h1></body></html>",
                     )
                 };
+                let kind = if path.ends_with(".svg") {
+                    "image/svg+xml"
+                } else {
+                    "text/html"
+                };
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(resp.as_bytes());
@@ -238,7 +254,7 @@ pub fn assert_search_results(results: &Value) {
         for (key, v) in r.as_object().unwrap() {
             let ok = match key.as_str() {
                 "kind" | "title" | "url" | "by" | "series" | "season" | "episode"
-                | "description" | "genre" | "type" | "other_title" | "availability" => {
+                | "description" | "genre" | "type" | "other_title" | "availability" | "image" => {
                     v.as_str().is_some_and(|s| !s.is_empty())
                 }
                 "published" => v.as_str().is_some_and(is_date),

@@ -63,6 +63,8 @@ pub fn parse(payload: &str) -> Result<Command, String> {
             c @ (Command::Player { .. }
             | Command::Window { .. }
             | Command::Home { .. }
+            | Command::Search { .. }
+            | Command::Open { .. }
             | Command::Stop),
         ) => Ok(c),
         Ok(_) => Err("not a command of the window".to_string()),

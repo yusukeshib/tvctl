@@ -39,7 +39,8 @@ for (const a of cards()) {
   seen.add(id);
   const title = (a.getAttribute("aria-label") || a.querySelector("img")?.alt || a.textContent || "").trim();
   if (!title) continue;
-  results.push({ kind: "title", title, url: `https://www.netflix.com/title/${id}` });
+  const image = a.querySelector("img")?.src;
+  results.push({ kind: "title", title, url: `https://www.netflix.com/title/${id}`, ...(/^https:/.test(image ?? "") ? { image } : {}) });
   if (results.length >= limit) break;
 }
 // The signed-in page has no metadata, the public one does (schema.org JSON).
@@ -57,6 +58,7 @@ await Promise.all(
         type: { TVSeries: "series", Movie: "movie" }[m["@type"]],
         published: date ? `${date[1]}-${p2(date[2])}-${p2(date[3])}` : undefined,
         genre: m.genre,
+        image: r.image || m.image,
         description: m.description?.slice(0, 200),
       };
       for (const [k, v] of Object.entries(fields)) if (v) r[k] = v;

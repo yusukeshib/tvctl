@@ -126,4 +126,5 @@ each(data.contents, "videoRenderer", (v) => {
   for (const [k, value] of Object.entries(fields)) if (value !== undefined) r[k] = value;
   results.push(r);
 });
+for (const r of results) r.image = `https://i.ytimg.com/vi/${new URL(r.url).searchParams.get("v")}/mqdefault.jpg`;
 return results;

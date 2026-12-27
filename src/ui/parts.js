@@ -76,6 +76,7 @@ if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
     return r.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
   }
   // --- words for the player's state
+  const SERVICES = { youtube: "YouTube", tver: "TVer", netflix: "Netflix", primevideo: "Prime Video", crunchyroll: "Crunchyroll", spotify: "Spotify", airplay: "AirPlay" };
   const QUALITIES = { highres: "4320p", hd2160: "2160p", hd1440: "1440p", hd1080: "1080p", hd720: "720p", large: "480p", medium: "360p", small: "240p", tiny: "144p", auto: T("Auto", "自動") };
   const clock = (s) => {
     s = Math.max(0, Math.floor(s));
@@ -95,5 +96,5 @@ if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
   const heading = (p) => text(p.episode) || text(p.title);
 
   const send = (request) => globalThis.__tvctlInputSend(JSON.stringify(request));
-  return { T, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
+  return { T, SERVICES, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
 })();

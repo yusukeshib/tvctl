@@ -77,6 +77,12 @@ const convert = (x) => {
       return null;
   }
 };
+// The picture in the size nearest to a card's on a TV.
+const picture = (x) => {
+  const sizes = (x.images?.thumbnail ?? x.images?.poster_wide)?.flat() ?? [];
+  const by = (i) => Math.abs((i.width ?? 0) - 640);
+  return sizes.sort((a, b) => by(a) - by(b))[0]?.source;
+};
 const seen = new Set();
 const results = [];
 for (const type of ["top_results", "series", "movie_listing", "music", "episode"]) {
@@ -87,7 +93,7 @@ for (const type of ["top_results", "series", "movie_listing", "music", "episode"
     const { kind: k, url, ...rest } = c;
     const r = { kind: k, title: x.title, url: `https://www.crunchyroll.com${url}` };
     const description = (x.description || "").replace(/\s+/g, " ").trim().slice(0, 200);
-    for (const [key, v] of Object.entries({ ...rest, description })) if (v) r[key] = v;
+    for (const [key, v] of Object.entries({ ...rest, description, image: picture(x) })) if (v) r[key] = v;
     results.push(r);
   }
 }

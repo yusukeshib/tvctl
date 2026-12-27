@@ -117,6 +117,7 @@ const episode = async (c, season) => {
       published,
       duration: c.duration || undefined,
       description: (meta.description || "").replace(/\s+/g, " ").trim().slice(0, 200),
+      image: `https://statics.tver.jp/images/content/thumbnail/episode/small/${c.id}.jpg`,
       available_until: c.endAt ? jst(c.endAt).iso : undefined,
     }),
   };
@@ -173,6 +174,7 @@ const pushSeries = (s, list) => {
       by: s.broadcasterName,
       published: list.episodes.find((e) => e.published)?.published,
       episodes: list.episodes.length,
+      image: `https://statics.tver.jp/images/content/thumbnail/series/small/${s.seriesID}.jpg`,
     }),
   );
   list.episodes.forEach(push);

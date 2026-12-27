@@ -1,6 +1,6 @@
 // Input control: mouse and keyboard input in the player window never reaches the site. It is taken
 // here first: the control bar (ui/bar.js) or the home (ui/home.js) gets the mouse, a click beside the
-// bar is play / pause, and keys do nothing. The other way, the server's state comes in here after
+// bar is play / pause, and keys only type into the home's search field. The other way, the server's state comes in here after
 // every command and is handed to them. Runs in every frame before the site's scripts, in an isolated
 // world, so the site can neither see nor call it.
 if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
@@ -68,11 +68,18 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     if (!e.isTrusted || Date.now() < unlockedUntil) return;
     if (e.target instanceof Element && e.target.closest(SKIP_AD)) return;
     e.stopImmediatePropagation();
+    if (home && home.typing(e)) return;
     if (!(e.type.startsWith("key") && e.metaKey && SYSTEM_KEYS.includes(e.code))) e.preventDefault();
     if (ui().handle(e)) {
       if (e.type === "pointerdown") pressed = false;
     } else if (e.type === "pointerdown") pressed = e.button === 0;
     else if (e.type === "click") click(e);
+  }
+  // What is typed into the search field is not the site's to read either.
+  for (const type of ["input", "compositionstart", "compositionupdate", "compositionend", "paste", "copy", "cut"]) {
+    window.addEventListener(type, (e) => {
+      if (home && home.host && e.target === home.host) e.stopImmediatePropagation();
+    }, true);
   }
   for (const type of TYPES) window.addEventListener(type, take, { capture: true, passive: false });
   return { state, answer: bar.answer, unlock(until) { unlockedUntil = until; } };

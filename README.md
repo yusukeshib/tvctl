@@ -128,7 +128,9 @@ that window. While nothing plays they fail (`nothing is playing`), except `statu
 whose `player` is then null, `home` true (as whenever the home is shown) and `open_error` why the last `open` failed. `stop` during an `open` cancels it.
 
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
-not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`
+not touch the player: the home comes over it with the results, numbered from 1, until
+one is opened (`tvctl open <url>`, which marks it) or `tvctl home off`. The results stay
+on the home until the next search; `status` has them in `search`. `tvctl plugins`
 shows which services have search and their `--kind`, `--site` and `--sort`
 values.
 
@@ -163,6 +165,7 @@ not show them:
 | `live` | `true` | YouTube streams live now |
 | `latest` | `true` | one of the newest videos of the YouTube channel the query names |
 | `description` | text, shortened | all but Spotify |
+| `image` | URL of a picture, shown on the home | all, where the service has one |
 | `type`, `genre` | text | Netflix (`type`: series or movie) |
 | `other_title` | text | Netflix: the title's name on its public page, when different |
 | `availability` | text | Prime Video: included with Prime, rent, buy, ... |
@@ -359,6 +362,8 @@ the new state, and the screen shows for a moment what was done (or why it failed
 | Volume, mute | `tvctl volume 50`, `tvctl mute` / `unmute` |
 | Subtitles, audio, speed, quality | `tvctl subtitles`, `audio`, `speed`, `quality` |
 | Fullscreen | `tvctl fullscreen` |
+| Search field, a service, scrolling to the end | `tvctl search <SERVICE> <QUERY>`, `--limit` |
+| A result | `tvctl open <URL>` |
 | Home, back to the video | `tvctl home on` / `tvctl home off` |
 | End playback | `tvctl stop` |
 

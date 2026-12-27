@@ -54,7 +54,8 @@ tvctl stop                  # ends playback, shows the home
 There is one player window, open as long as the server runs; it shows the home while nothing plays. The URL
 replaces what it shows. `open` leaves the window as it is, fullscreen or not; change
 that with `tvctl fullscreen` or `tvctl window`. Player commands take no id; they act on that window.
-To find something to play, use `tvctl search` where the service has it (not a
+`search` shows its results on the home, over what plays (`home off` goes back); `status`
+has them in `search`. To find something to play, use `tvctl search` where the service has it (not a
 browser); it does not touch the player. Search for the title alone,
 without words such as "latest" or a date. Results are in the service's own order
 (relevance), not by date: for "the latest" episode, compare `published`

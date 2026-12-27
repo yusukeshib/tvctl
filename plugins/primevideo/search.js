@@ -46,6 +46,7 @@ for (const a of links()) {
   const fields = {
     published: String(card?.releaseYear ?? "").match(/\d{4}/)?.[0],
     description: clean(card?.synopsis).slice(0, 200),
+    image: card?.images?.cover?.url,
     availability: clean(cues.focusMessage?.message) || clean(cues.glanceMessage?.message),
   };
   for (const [k, v] of Object.entries(fields)) if (v) r[k] = v;

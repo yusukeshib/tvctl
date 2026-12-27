@@ -1108,3 +1108,115 @@ fn home() {
     });
     assert!(no_player(&env) && at_home(&env));
 }
+
+/// Searches from anywhere show on the home, and the home searches and opens too.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn search_on_the_home() {
+    let env = Env::new();
+    env.up_windowed();
+    let wait = Duration::from_secs(10);
+    let shot = |name: &str| {
+        if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+            // The pictures of the results.
+            std::thread::sleep(Duration::from_secs(1));
+            let shot = std::path::Path::new(&dir).join(name);
+            env.ok(&["screenshot", shot.to_str().unwrap()]);
+        }
+    };
+    let press = |name: &str| {
+        eventually(name, wait, || place(&env, "__tvctlHome", name).is_some());
+        let (x, y) = place(&env, "__tvctlHome", name).unwrap();
+        for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            mouse(&env, ty, x, y);
+        }
+    };
+    let status = || env.ok(&["status"]);
+    let found = |query: &str| {
+        eventually(query, wait, || {
+            let s = &status()["search"];
+            s["query"] == query && s["searching"] == false
+        });
+        status()["search"].clone()
+    };
+    assert!(status()["search"].is_null());
+
+    // From the command line, over what plays.
+    open(&env, "/video/2", &[]);
+    let r = env.ok(&["search", "fake", "first", "search"]);
+    assert_eq!(r["results"].as_array().unwrap().len(), 10);
+    let v = status();
+    assert_eq!(v["home"], true);
+    assert_eq!(v["player"]["state"], "playing");
+    assert_eq!(v["search"]["results"], r["results"]);
+    eventually("the results", wait, || {
+        place(&env, "__tvctlHome", "card 10").is_some()
+    });
+    shot("search-over-video.png");
+    env.ok(&["stop"]);
+    eventually("the results on the empty home", wait, || {
+        at_home(&env) && place(&env, "__tvctlHome", "card 10").is_some()
+    });
+
+    // Typed; the press on the field selects what is there.
+    press("field");
+    let text = json!({ "text": "日本語 typed" }).to_string();
+    env.ok(&["__cdp", "Input.insertText", &text]);
+    key(&env, "Enter", "Enter");
+    let s = found("日本語 typed");
+    assert_eq!(s["service"], "fake");
+    assert_eq!(s["results"].as_array().unwrap().len(), 30);
+    eventually("30 results", wait, || {
+        place(&env, "__tvctlHome", "card 30").is_some()
+    });
+    shot("search.png");
+
+    // Scrolling to the end brings more.
+    let (x, y) = place(&env, "__tvctlHome", "card 1").unwrap();
+    let wheel = json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": 5000 });
+    env.ok(&["__cdp", "Input.dispatchMouseEvent", &wheel.to_string()]);
+    eventually("more results", wait, || {
+        status()["search"]["results"].as_array().unwrap().len() == 60
+    });
+
+    // A result opens, and takes the home away.
+    env.ok(&["search", "fake", "again"]);
+    press("card 3");
+    eventually("the result", Duration::from_secs(20), || {
+        let v = status();
+        v["home"] == false && v["player"]["state"] == "playing"
+    });
+    let url = env.ok(&["__eval", "location.pathname"]);
+    assert!(url.to_string().contains("/video/3"), "{url}");
+
+    // A failure is told there, and the next search takes its place.
+    assert!(
+        env.err(&["search", "fake", "fail"])
+            .contains("fake search failure")
+    );
+    let v = status();
+    assert_eq!(v["home"], true);
+    assert!(
+        v["search"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("fake search failure")
+    );
+    env.ok(&["search", "fake", "fine"]);
+    assert!(status()["search"]["error"].is_null());
+    // Pressing a service searches it for what the field has.
+    eventually("the field", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_some()
+    });
+    press("service fake");
+    eventually("30 of them", wait, || {
+        status()["search"]["results"].as_array().unwrap().len() == 30
+    });
+    // What has no search changes nothing on screen.
+    env.ok(&["home", "off"]);
+    assert!(
+        env.err(&["search", "limited", "x"])
+            .contains("has no search")
+    );
+    assert_eq!(status()["home"], false);
+}
