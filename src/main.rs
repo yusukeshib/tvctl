@@ -8,7 +8,6 @@ macro_rules! log {
 mod activate;
 mod airplay;
 mod auth;
-mod blackout;
 mod cast;
 mod cdp;
 mod client;
@@ -67,9 +66,7 @@ Output:
   `duration` (seconds), `volume` (0-100), `muted`, `playback_rate`, `subtitles`,
   `quality`, `available_qualities`. Fields a plugin cannot report are null or absent.
   `window`: `position` {x, y} and `outer_size` of the window frame, `size` of the
-  video area, `fullscreen`, `blackout` (the window has turned black
-  after 60 s paused or ended; the mouse, playback or a player command other
-  than status brings the picture back), `work_area` (usable screen area). Coordinates are logical
+  video area, `fullscreen`, `work_area` (usable screen area). Coordinates are logical
   pixels from the top-left of the main screen.
 
 Errors:

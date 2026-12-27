@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 
 use crate::activate;
 use crate::auth;
-use crate::blackout;
 use crate::cdp::{CLOSED_EVENT, Cdp};
 use crate::duck;
 use crate::input;
@@ -363,16 +362,10 @@ impl Backend {
     /// home is there anyway.
     pub fn home(&self, on: bool) -> Result<Value> {
         match self.player(None) {
-            Ok((inst, player)) => {
+            Ok((_, player)) => {
                 if let Some(c) = &mut *player.content.lock().unwrap() {
                     c.home = on;
                 }
-                let _ = evaluate(
-                    &inst,
-                    &player,
-                    blackout::WAKE_SCRIPT,
-                    Duration::from_secs(2),
-                );
             }
             Err(gone) if !on => return Err(gone.into()),
             Err(_) => {}
@@ -961,10 +954,10 @@ impl Backend {
             Some(&session_id),
             Duration::from_secs(5),
         )?;
-        // Black after a while paused or ended (main frame only; the script checks).
+        // Tells the controls what changes by itself (main frame only; the script checks).
         inst.cdp.call(
             "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": blackout::page_script() }),
+            json!({ "source": include_str!("../watch.js") }),
             Some(&session_id),
             Duration::from_secs(5),
         )?;
@@ -1731,18 +1724,12 @@ fn run_adapter(
     let adapter = plugin
         .file("chrome.js")
         .context("plugin has no chrome.js")?;
-    // The blackout script is installed here too: `Page.addScriptToEvaluateOnNewDocument`
-    // misses the document that was loading when the window opened. A player
-    // command is activity, which removes the blackout.
-    let blackout = blackout::page_script();
+    // These scripts are installed here too: `Page.addScriptToEvaluateOnNewDocument`
+    // misses the document that was loading when the window opened.
+    let watch = include_str!("../watch.js");
     let cursor = include_str!("../cursor.js");
-    let wake = if action["action"] == "status" {
-        ""
-    } else {
-        blackout::WAKE_SCRIPT
-    };
     let expr = format!(
-        "(async () => {{\nif (!window.__tvctl) {{\n{adapter}\n}}\n{blackout}\n{cursor}\n{wake}\nreturn await window.__tvctl.run({action});\n}})()"
+        "(async () => {{\nif (!window.__tvctl) {{\n{adapter}\n}}\n{watch}\n{cursor}\nreturn await window.__tvctl.run({action});\n}})()"
     );
     evaluate(inst, player, &expr, timeout)
 }
@@ -1753,8 +1740,6 @@ struct Geometry {
     work_area: Rect,
     inner: (f64, f64),
     deco: (f64, f64),
-    /// The page is black (see `blackout`).
-    blackout: bool,
 }
 
 fn geometry(inst: &Instance, player: &ChromePlayer) -> Result<Geometry> {
@@ -1767,10 +1752,7 @@ fn geometry(inst: &Instance, player: &ChromePlayer) -> Result<Geometry> {
     let m = evaluate(
         inst,
         player,
-        &format!(
-            "({{ax: screen.availLeft, ay: screen.availTop, aw: screen.availWidth, ah: screen.availHeight, iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight, blackout: {}}})",
-            blackout::SHOWN_EXPR
-        ),
+        "({ax: screen.availLeft, ay: screen.availTop, aw: screen.availWidth, ah: screen.availHeight, iw: innerWidth, ih: innerHeight, ow: outerWidth, oh: outerHeight})",
         Duration::from_secs(5),
     )?;
     let f = |k: &str| m[k].as_f64().unwrap_or(0.0);
@@ -1785,7 +1767,6 @@ fn geometry(inst: &Instance, player: &ChromePlayer) -> Result<Geometry> {
         },
         inner: (f("iw"), f("ih")),
         deco: ((f("ow") - f("iw")).max(0.0), (f("oh") - f("ih")).max(0.0)),
-        blackout: m["blackout"].as_bool().unwrap_or(false),
     })
 }
 
@@ -1892,7 +1873,6 @@ fn window_info(inst: &Instance, player: &ChromePlayer) -> Result<Value> {
         "size": { "width": g.inner.0, "height": g.inner.1 },
         "outer_size": { "width": b["width"], "height": b["height"] },
         "fullscreen": b["windowState"] == "fullscreen",
-        "blackout": g.blackout,
         "work_area": g.work_area,
     }))
 }
