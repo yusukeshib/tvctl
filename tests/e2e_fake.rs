@@ -1042,32 +1042,3 @@ fn home() {
     });
     assert!(no_player(&env) && at_home(&env));
 }
-#[test]
-#[ignore]
-fn zz_frames() {
-    let env = Env::new();
-    env.up_windowed();
-    let show = |what: &str| {
-        for ms in [0, 2500] {
-            std::thread::sleep(Duration::from_millis(ms));
-            let v = env.ok(&["status"]);
-            let saved = std::fs::read_to_string(env.data.join("window.json")).unwrap_or_default();
-            println!("DBG {what} +{ms}: fs={} {:?} saved={saved}", v["window"]["fullscreen"], frame(&v));
-        }
-    };
-    open(&env, "/video/1", &[]);
-    for round in ["plain", "layout from fullscreen", "with open", "with stop and open"] {
-        if round == "layout from fullscreen" {
-            env.ok(&["fullscreen", "on"]);
-            std::thread::sleep(Duration::from_secs(2));
-        }
-        env.ok(&["window", "--layout", "left"]);
-        show(&format!("{round}: left"));
-        env.ok(&["fullscreen", "on"]);
-        show(&format!("{round}: fullscreen"));
-        if round.contains("stop") { env.ok(&["stop"]); show(&format!("{round}: stop")); }
-        if round.contains("open") { open(&env, "/video/2", &[]); show(&format!("{round}: open")); }
-        env.ok(&["fullscreen", "off"]);
-        show(&format!("{round}: off"));
-    }
-}
