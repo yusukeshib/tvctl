@@ -92,7 +92,7 @@ tvctl recent                         # what was watched, newest first, with "sta
 tvctl search youtube 日本 ニュース ライブ          # => {"results": [{"kind", "title", "url", ...}]}
 tvctl search spotify 宇多田ヒカル --kind track --limit 5
 tvctl search netflix stranger things
-tvctl search primevideo 鬼滅の刃 --site jp     # amazon.co.jp; amazon.com without --site
+tvctl search primevideo 鬼滅の刃 --site jp     # amazon.co.jp; amazon.com (us) without --site
 tvctl search crunchyroll frieren
 tvctl search tver 水曜日のダウンタウン      # episodes have "published" and "available_until"
 tvctl search youtube 日本 ニュース --sort popular  # the service's own sort
@@ -131,9 +131,9 @@ whose `player` is then null, `home` true (as whenever the home is shown) and `op
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player: the home comes over it with the results, numbered from 1, until
 one is opened (`tvctl open <url>`, which marks it) or `tvctl home off`. The results stay
-on the home until the next search; `status` has them in `search`. `tvctl plugins`
-shows which services have search and their `--kind`, `--site` and `--sort`
-values.
+on the home until the next search; `status` has them in `search`. `tvctl search --help`
+(and `tvctl plugins`, as JSON) shows which services have search and their `--kind`,
+`--site` and `--sort` values; the home has the same beside the search field.
 
 Results are in the service's own order: its relevance, or with `--sort` another
 order the service's search offers (`date`: newest first, `popular`, `rating`).
@@ -364,6 +364,7 @@ the new state, and the screen shows for a moment what was done (or why it failed
 | Subtitles, audio, speed, quality | `tvctl subtitles`, `audio`, `speed`, `quality` |
 | Fullscreen | `tvctl fullscreen` |
 | Search field, a service, scrolling to the end | `tvctl search <SERVICE> <QUERY>`, `--limit` |
+| Kind, order or site of the search, as the service has them | `--kind`, `--sort`, `--site` (`tvctl search --help` lists them) |
 | A result | `tvctl open <URL>` |
 | Something watched before | `tvctl open <URL> --start <TIME>`, as in `tvctl recent` |
 | Home, back to the video | `tvctl home on` / `tvctl home off` |

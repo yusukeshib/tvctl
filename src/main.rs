@@ -229,14 +229,13 @@ enum Cmd {
         /// What to search for.
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
-        /// Only results of this kind, e.g. track or artist (see `tvctl plugins`).
+        /// Only results of this kind.
         #[arg(long)]
         kind: Option<String>,
-        /// Another site of the service, e.g. jp for amazon.co.jp (see `tvctl plugins`).
+        /// The service's site of a country.
         #[arg(long)]
         site: Option<String>,
-        /// Order of the service's own search: relevance (default), date (newest
-        /// first), popular or rating, where the service offers it (see `tvctl plugins`).
+        /// Order of the service's own search.
         #[arg(long)]
         sort: Option<String>,
         /// Maximum number of results.
@@ -807,11 +806,16 @@ fn run(cmd: Cmd) -> Result<Value> {
 
 /// The command line with the installed services listed in `--help`.
 fn command() -> clap::Command {
-    let services = match plugin::Registry::load() {
-        Ok(r) => r.help_section(),
-        Err(e) => format!("Services: could not load plugins: {e:#}"),
+    let (services, search) = match plugin::Registry::load() {
+        Ok(r) => (r.help_section(), r.search_help()),
+        Err(e) => {
+            let e = format!("Services: could not load plugins: {e:#}");
+            (e.clone(), e)
+        }
     };
-    Cli::command().after_long_help(format!("{AFTER_LONG_HELP}\n\n{services}"))
+    Cli::command()
+        .after_long_help(format!("{AFTER_LONG_HELP}\n\n{services}"))
+        .mut_subcommand("search", |c| c.after_help(search))
 }
 
 fn main() {
@@ -919,6 +923,13 @@ mod tests {
                 vec!["search", "tver", "VIVANT", "--limit", "30"],
                 json!({ "cmd": "search", "service": "tver", "query": "VIVANT",
                         "kind": null, "site": null, "sort": null, "limit": 30 }),
+            ),
+            (
+                vec![
+                    "search", "tver", "VIVANT", "--kind", "episode", "--limit", "30",
+                ],
+                json!({ "cmd": "search", "service": "tver", "query": "VIVANT",
+                        "kind": "episode", "site": null, "sort": null, "limit": 30 }),
             ),
             (
                 vec!["open", "https://tver.jp/episodes/ep1"],

@@ -77,6 +77,13 @@ if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
   }
   // --- words for the player's state
   const SERVICES = { youtube: "YouTube", tver: "TVer", netflix: "Netflix", primevideo: "Prime Video", crunchyroll: "Crunchyroll", spotify: "Spotify", airplay: "AirPlay" };
+  // What a search can be narrowed to (`--kind`, `--site`) or ordered by (`--sort`).
+  const OPTIONS = {
+    track: T("Songs", "曲"), album: T("Albums", "アルバム"), artist: T("Artists", "アーティスト"), playlist: T("Playlists", "プレイリスト"), show: T("Shows", "番組"),
+    series: T("Series", "シリーズ"), episode: T("Episodes", "エピソード"), video: T("Videos", "動画"),
+    us: T("US", "米国"), jp: T("Japan", "日本"),
+    relevance: T("Relevance", "関連順"), popular: T("Popular", "人気順"), date: T("Newest", "新しい順"), rating: T("Rating", "評価順"),
+  };
   const QUALITIES = { highres: "4320p", hd2160: "2160p", hd1440: "1440p", hd1080: "1080p", hd720: "720p", large: "480p", medium: "360p", small: "240p", tiny: "144p", auto: T("Auto", "自動") };
   const clock = (s) => {
     s = Math.max(0, Math.floor(s));
@@ -96,5 +103,5 @@ if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
   const heading = (p) => text(p.episode) || text(p.title);
 
   const send = (request) => globalThis.__tvctlInputSend(JSON.stringify(request));
-  return { T, SERVICES, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
+  return { T, SERVICES, OPTIONS, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
 })();

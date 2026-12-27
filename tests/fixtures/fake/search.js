@@ -4,7 +4,7 @@ if (query === "fail") throw new Error("fake search failure");
 if (query.startsWith("slow")) await new Promise((r) => setTimeout(r, 1500));
 const all = Array.from({ length: 70 }, (_, i) => ({
   kind: "video",
-  title: `${query} ${i + 1}`,
+  title: `${query} ${sort || ""}${i + 1}`,
   url: `${location.origin}/video/${i + 1}`,
   by: "Fake",
   published: i % 2 ? "2023" : `${new Date().getFullYear()}-01-05`,
