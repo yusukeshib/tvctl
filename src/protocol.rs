@@ -94,6 +94,8 @@ pub enum Request {
         sort: Option<String>,
         limit: usize,
     },
+    /// Forget the last search: the home is as before one.
+    SearchClear,
 }
 
 /// Actions executed by the plugin adapter (forwarded to JavaScript as-is).

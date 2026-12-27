@@ -70,7 +70,7 @@ struct Shown {
     /// Counts searches, so a late one does not replace a newer.
     id: u64,
     asked: Option<Asked>,
-    /// As in `status`; null before the first search.
+    /// As in `status`; null before the first search and after `search --clear`.
     state: Value,
 }
 
@@ -230,7 +230,10 @@ impl Router {
     /// on screen), and has the page show what it did.
     fn handle(&self, req: Request) -> Result<Value, String> {
         let feedback = input::feedback(&req);
-        let window = matches!(req, Request::Window { .. } | Request::Heard { .. });
+        let window = matches!(
+            req,
+            Request::Window { .. } | Request::Heard { .. } | Request::SearchClear
+        );
         let open = matches!(req, Request::Open { .. });
         let result = self.run_command(req);
         match (&result, feedback) {
@@ -350,6 +353,15 @@ impl Router {
                 Ok(self.proxy_status())
             }
             Request::ProxyStatus => Ok(self.proxy_status()),
+            Request::SearchClear => {
+                let mut shown = self.search.lock().unwrap();
+                // One still running comes too late.
+                *shown = Shown {
+                    id: shown.id + 1,
+                    ..Shown::default()
+                };
+                Ok(json!({ "search": null }))
+            }
             Request::Search {
                 service,
                 query,
@@ -380,7 +392,7 @@ impl Router {
     }
 
     /// Searches, and shows the search and its results on the home, over what
-    /// plays. They stay there until the next search.
+    /// plays. They stay there until the next search or `search --clear`.
     fn search(&self, asked: &Asked, limit: usize) -> Result<Value, String> {
         let plugin = self
             .registry

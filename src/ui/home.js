@@ -168,9 +168,11 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     // What the user is typing stays, unless something else was searched meanwhile.
     if (now !== asked) {
       asked = now;
-      service = search.service;
-      picked = { kind: search.kind, site: search.site, sort: search.sort };
-      el.input.value = search.query;
+      if (search) {
+        service = search.service;
+        picked = { kind: search.kind, site: search.site, sort: search.sort };
+      }
+      el.input.value = search ? search.query : "";
       el.cards.scrollTop = 0;
     }
     if (!services.some((s) => s.name === service)) {
@@ -241,7 +243,10 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     if (e.type.startsWith("key") || e.type === "beforeinput") {
       if (!focused()) return false;
       if (e.type !== "keydown" || e.isComposing || e.keyCode === 229) return true;
-      if (e.key === "Enter") findTyped();
+      if (e.key === "Enter") {
+        if (el.input.value.trim()) findTyped();
+        else send({ cmd: "search_clear" });
+      }
       if (e.key === "Escape") el.input.blur();
       if (["Enter", "Escape", "Tab"].includes(e.key) || /^F\d/.test(e.key)) return false;
       return !e.metaKey || EDIT_KEYS.includes(e.code);

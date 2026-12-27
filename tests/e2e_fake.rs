@@ -1234,6 +1234,27 @@ fn search_on_the_home() {
     eventually("the mark back", wait, || {
         place(&env, "__tvctlHome", "picked relevance").is_some()
     });
+    // Enter in the emptied field takes the search away; so does the command line.
+    press("field");
+    let delete = json!({ "type": "keyDown", "code": "Backspace", "key": "Backspace",
+                         "windowsVirtualKeyCode": 8, "commands": ["deleteBackward"] });
+    env.ok(&["__cdp", "Input.dispatchKeyEvent", &delete.to_string()]);
+    assert!(!status()["search"].is_null(), "only Enter does it");
+    key(&env, "Enter", "Enter");
+    eventually("no search", wait, || status()["search"].is_null());
+    eventually("no results", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_none()
+    });
+    assert_eq!(status()["home"], true);
+    env.ok(&["search", "fake", "again"]);
+    eventually("results again", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_some()
+    });
+    env.ok(&["search", "--clear"]);
+    assert!(status()["search"].is_null());
+    eventually("no results again", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_none()
+    });
     // What has no search changes nothing on screen.
     env.ok(&["home", "off"]);
     assert!(
@@ -1315,6 +1336,10 @@ fn recently_watched_and_heard() {
         seen("card 10") && !seen("recent 1")
     });
     shot("heard.png");
+    env.ok(&["search", "--clear"]);
+    eventually("the watched items again", wait, || {
+        seen("recent 1") && !seen("card 1")
+    });
 
     // Watched for the rest of its minute, it comes first.
     let url = env.url("/video/3");

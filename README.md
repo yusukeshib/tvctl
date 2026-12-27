@@ -131,7 +131,7 @@ whose `player` is then null, `home` true (as whenever the home is shown) and `op
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player: the home comes over it with the results, numbered from 1, until
 one is opened (`tvctl open <url>`, which marks it) or `tvctl home off`. The results stay
-on the home until the next search; `status` has them in `search`. `tvctl search --help`
+on the home until the next search or `tvctl search --clear`; `status` has them in `search`. `tvctl search --help`
 (and `tvctl plugins`, as JSON) shows which services have search and their `--kind`,
 `--site` and `--sort` values; the home has the same beside the search field.
 
@@ -365,6 +365,7 @@ the new state, and the screen shows for a moment what was done (or why it failed
 | Fullscreen | `tvctl fullscreen` |
 | Search field, a service, scrolling to the end | `tvctl search <SERVICE> <QUERY>`, `--limit` |
 | Kind, order or site of the search, as the service has them | `--kind`, `--sort`, `--site` (`tvctl search --help` lists them) |
+| Enter in the empty search field: back to the home before a search | `tvctl search --clear` |
 | A result | `tvctl open <URL>` |
 | Something watched before | `tvctl open <URL> --start <TIME>`, as in `tvctl recent` |
 | Home, back to the video | `tvctl home on` / `tvctl home off` |
