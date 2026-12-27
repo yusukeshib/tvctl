@@ -91,6 +91,17 @@ login_mode = "controlled"
 
     /// Like `run`, with extra environment variables (e.g. test hooks).
     pub fn run_with_env(&self, args: &[&str], vars: &[(&str, &str)]) -> Result<Value, String> {
+        // A server opens its window at once: never in a plain `cargo test`.
+        let harness: Vec<String> = std::env::args().collect();
+        let opens =
+            args == ["server", "up"] && !vars.contains(&("TVCTL_TEST_KEYCHAIN_UNAVAILABLE", "1"));
+        assert!(
+            !opens
+                || harness
+                    .iter()
+                    .any(|a| a == "--ignored" || a == "--include-ignored"),
+            "a test that starts the server opens a window: mark it #[ignore]"
+        );
         let mut child = Command::new(env!("CARGO_BIN_EXE_tvctl"))
             .args(args)
             .envs(vars.iter().copied())

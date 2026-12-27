@@ -123,7 +123,7 @@ or when an `open` failed) it shows the home. `open` replaces what it shows and l
 the window as it is: `tvctl fullscreen` and `tvctl window` change that, also after a
 restart (the first time, it is fullscreen). Player commands take no id: they act on
 that window. While nothing plays they fail (`nothing is playing`), except `status`,
-whose `player` is then null. `stop` during an `open` cancels it.
+whose `player` is then null, `home` true and `open_error` why the last `open` failed. `stop` during an `open` cancels it.
 
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`

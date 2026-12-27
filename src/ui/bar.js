@@ -26,7 +26,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     waiting = true;
     globalThis.__tvctlUi.send(request);
   };
-  const act = (action) => send({ do: "player", action });
+  const act = (action) => send({ cmd: "player", action });
 
   const button = (name, act, label, cls) => (el[act] = globalThis.__tvctlUi.button(name, act, label, cls));
   const slider = (act) => (el[act] = make("div", "slider", [make("i"), make("u")], act));
@@ -182,8 +182,8 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
       case "back": act({ action: "seek", seconds: -10, relative: true }); break;
       case "forward": act({ action: "seek", seconds: 10, relative: true }); break;
       case "mute": act({ action: "volume", level: null, muted: !p.muted }); break;
-      case "fullscreen":
-      case "stop": send({ do: name }); break;
+      case "fullscreen": send({ cmd: "window", opts: { fullscreen: "toggle" } }); break;
+      case "stop": send({ cmd: "stop" }); break;
       default: act({ action: name });
     }
     draw();
@@ -199,8 +199,9 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
       act({ action: "seek", seconds: p.current_time, relative: false });
     } else {
       p.volume = Math.round(to * 100);
+      if (p.muted) act({ action: "volume", level: null, muted: false });
       p.muted = false;
-      act({ action: "volume", level: p.volume, muted: false });
+      act({ action: "volume", level: p.volume, muted: null });
     }
   }
   const hit = (e) => (shown() ? root.hit(e) : null);
@@ -241,7 +242,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
       try { if (host.matches(":popover-open")) host.hidePopover(); host.showPopover(); } catch (_) {}
     }
     timer = setInterval(tick, 250);
-    send({ do: "status" });
+    act({ action: "status" });
   }
   function hide() {
     clearInterval(timer);
@@ -255,7 +256,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     if (!drag && !menu && idle > HIDE_MS && !root.over) return hide();
     // Left alone on a button or with an open menu, it still goes.
     if (!drag && idle > HIDE_MS * 5) return hide();
-    if (!waiting && Date.now() - at > POLL_MS) send({ do: "status" });
+    if (!waiting && Date.now() - at > POLL_MS) act({ action: "status" });
     draw();
   }
   /// The server's answer to a request.

@@ -844,15 +844,6 @@ impl Backend {
         }
     }
 
-    /// What the home shows.
-    pub fn home(&self) -> Result<Value> {
-        let (inst, window) = self.window_now()?;
-        Ok(json!({
-            "error": *self.home_error.lock().unwrap(),
-            "fullscreen": geometry(&inst, &window)?.bounds["windowState"] == "fullscreen",
-        }))
-    }
-
     /// Opens the window. Returns the Chrome it opened in (see `new_window`) with
     /// it; it does not show the home yet.
     fn create_window(&self, inst: Arc<Instance>) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
@@ -1345,11 +1336,17 @@ impl Backend {
                 self.save_window(|w| w.frame = frame);
             }
         }
-        Ok(json!({
+        let home = service.is_none();
+        let mut answer = json!({
+            "home": home,
             "service": service,
             "player": result,
             "window": window,
-        }))
+        });
+        if home && let Some(e) = &*self.home_error.lock().unwrap() {
+            answer["open_error"] = json!(e);
+        }
+        Ok(answer)
     }
 }
 

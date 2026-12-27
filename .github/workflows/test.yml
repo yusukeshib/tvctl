@@ -1,0 +1,40 @@
+name: Test
+
+# Everything, with the end-to-end tests that open windows: they run here, not on
+# the desktop of whoever works on tvctl.
+
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # The AirPlay receiver links libplist and libcrypto statically.
+      - run: brew install libplist openssl@3
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: mkdir -p "$RUNNER_TEMP/shots" && cargo test --test e2e_fake -- --ignored --test-threads=1
+        env:
+          TVCTL_E2E_SHOTS: ${{ runner.temp }}/shots
+      - run: cargo test --test e2e_tver -- --ignored --exact wireguard_import
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots

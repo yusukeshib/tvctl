@@ -846,6 +846,59 @@ mod tests {
         json!({ "cmd": "player", "action": action })
     }
 
+    /// What the controls on screen send (`ui/`) is what a command line sends.
+    #[test]
+    fn controls_on_screen_are_commands() {
+        let window =
+            json!({ "size": null, "position": null, "layout": null, "fullscreen": "toggle" });
+        for (args, sent) in [
+            (vec!["status"], action(json!({ "action": "status" }))),
+            (vec!["toggle"], action(json!({ "action": "toggle" }))),
+            (vec!["next"], action(json!({ "action": "next" }))),
+            (vec!["prev"], action(json!({ "action": "previous" }))),
+            (
+                vec!["seek", "+10"],
+                action(json!({ "action": "seek", "seconds": 10.0, "relative": true })),
+            ),
+            (
+                vec!["seek", "300"],
+                action(json!({ "action": "seek", "seconds": 300.0, "relative": false })),
+            ),
+            (
+                vec!["volume", "50"],
+                action(json!({ "action": "volume", "level": 50, "muted": null })),
+            ),
+            (
+                vec!["mute"],
+                action(json!({ "action": "volume", "level": null, "muted": true })),
+            ),
+            (
+                vec!["subtitles", "ja"],
+                action(json!({ "action": "subtitles", "lang": "ja" })),
+            ),
+            (
+                vec!["audio", "list"],
+                action(json!({ "action": "audio", "lang": "list" })),
+            ),
+            (
+                vec!["speed", "1.5"],
+                action(json!({ "action": "speed", "rate": 1.5 })),
+            ),
+            (
+                vec!["quality", "hd720"],
+                action(json!({ "action": "quality", "level": "hd720" })),
+            ),
+            (
+                vec!["fullscreen"],
+                json!({ "cmd": "window", "opts": window }),
+            ),
+            (vec!["stop"], json!({ "cmd": "stop" })),
+        ] {
+            assert_eq!(req(&args), sent, "{args:?}");
+            assert!(input::parse(&sent.to_string()).is_ok(), "{sent}");
+        }
+    }
+
     #[test]
     fn local_commands() {
         for (args, expect) in [

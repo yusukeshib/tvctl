@@ -996,6 +996,7 @@ fn home() {
     env.up_windowed();
     let v = env.ok(&["status"]);
     assert!(v["service"].is_null() && v["player"].is_null(), "{v}");
+    assert_eq!(v["home"], true);
     assert!(at_home(&env));
     // Nothing to stop is fine.
     assert_eq!(env.ok(&["stop"]), json!({ "stopped": true }));

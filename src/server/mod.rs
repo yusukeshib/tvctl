@@ -17,7 +17,7 @@ use crate::airplay;
 use crate::cast;
 use crate::client;
 use crate::duck;
-use crate::input::{self, Input};
+use crate::input;
 use crate::player_host::{self, HostError};
 use crate::plugin::{Plugin, Registry};
 use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
@@ -330,29 +330,7 @@ impl Router {
     /// Runs what the user did with the mouse in the player window and answers
     /// with the player's status and the actions it has.
     fn input(&self, request: &input::Request) {
-        let result = match serde_json::from_str(&request.payload) {
-            Err(e) => Err(format!("bad request: {e}")),
-            Ok(Input::Home) => self
-                .chrome
-                .home()
-                .map(|home| json!({ "home": home }))
-                .map_err(err),
-            Ok(Input::Status) => self.player(PlayerAction::Status),
-            Ok(Input::Player { action }) => self.player(action),
-            Ok(Input::Fullscreen) => self
-                .chrome
-                .window(&WindowOpts {
-                    fullscreen: Some(Switch::Toggle),
-                    ..Default::default()
-                })
-                .map_err(err),
-            Ok(Input::Stop) => {
-                if let Err(e) = self.chrome.close(None) {
-                    log!("input: stop: {e:#}");
-                }
-                return;
-            }
-        };
+        let result = input::parse(&request.payload).and_then(|r| self.handle(r));
         let answer = match result {
             Ok(mut v) => {
                 v["actions"] = v["service"]

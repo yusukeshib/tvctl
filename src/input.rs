@@ -5,10 +5,9 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
 use serde_json::Value;
 
-use crate::protocol::PlayerAction;
+use crate::protocol::Request as Command;
 
 /// Isolated world of the script, and the function it reports through.
 pub const WORLD: &str = "tvctl";
@@ -55,18 +54,14 @@ pub fn deadline(after: Duration) -> u64 {
     (now + after).as_millis() as u64
 }
 
-/// What the page asks for.
-#[derive(Debug, PartialEq, Deserialize)]
-#[serde(tag = "do", rename_all = "snake_case")]
-pub enum Input {
-    Status,
-    /// What the home shows.
-    Home,
-    Player {
-        action: PlayerAction,
-    },
-    Fullscreen,
-    Stop,
+/// The command a page asks for: one of the CLI's own, of those the controls on
+/// screen use.
+pub fn parse(payload: &str) -> Result<Command, String> {
+    match serde_json::from_str(payload) {
+        Ok(c @ (Command::Player { .. } | Command::Window { .. } | Command::Stop)) => Ok(c),
+        Ok(_) => Err("not a command of the window".to_string()),
+        Err(e) => Err(format!("bad request: {e}")),
+    }
 }
 
 /// A request with the JavaScript context that gets the answer.
@@ -85,19 +80,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requests_of_the_page() {
-        let parse = |s: &str| serde_json::from_str::<Input>(s).ok();
-        assert_eq!(parse(r#"{"do":"stop"}"#), Some(Input::Stop));
-        assert_eq!(
-            parse(r#"{"do":"player","action":{"action":"volume","level":null,"muted":true}}"#),
-            Some(Input::Player {
-                action: PlayerAction::Volume {
-                    level: None,
-                    muted: Some(true)
-                }
-            })
-        );
-        assert_eq!(parse(r#"{"do":"shutdown"}"#), None);
+    fn only_commands_of_the_window() {
+        assert!(parse(r#"{"cmd":"stop"}"#).is_ok());
+        for refused in [
+            r#"{"cmd":"shutdown"}"#,
+            r#"{"cmd":"eval","script":"1"}"#,
+            "{}",
+        ] {
+            assert!(parse(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

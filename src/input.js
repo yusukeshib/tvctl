@@ -25,7 +25,7 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     if (document.getElementById("__tvctl_loading")) return;
     // A double click is one click.
     if (e.detail !== 1) return;
-    globalThis.__tvctlInputSend(JSON.stringify({ do: "player", action: { action: "toggle" } }));
+    globalThis.__tvctlInputSend(JSON.stringify({ cmd: "player", action: { action: "toggle" } }));
     globalThis.__tvctlBar.show();
   }
 

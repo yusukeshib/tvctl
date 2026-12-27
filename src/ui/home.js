@@ -16,15 +16,15 @@ if (!globalThis.__tvctlHome && window.top === window && location.protocol === "d
   // Until the server answers: it may not know this page yet.
   function ask() {
     clearTimeout(timer);
-    send({ do: "home" });
+    send({ cmd: "player", action: { action: "status" } });
     timer = setTimeout(() => { if (!known) ask(); }, 1000);
   }
   function answer(r) {
     if (r.error) el.error.textContent = r.error;
-    if (r.home) {
+    else if (r.home) {
       known = true;
-      el.error.textContent = r.home.error || "";
-      fullscreenFace(el.fullscreen, r.home.fullscreen);
+      el.error.textContent = r.open_error || "";
+      fullscreenFace(el.fullscreen, r.window.fullscreen);
     }
   }
   /// Takes a mouse event; all of them belong to the home.
@@ -33,7 +33,7 @@ if (!globalThis.__tvctlHome && window.top === window && location.protocol === "d
     if (e.type === "pointermove") root.hover(e);
     else if (e.type === "pointerdown" && e.button === 0 && !covered) {
       const target = root.hit(e);
-      if (target) send({ do: target.dataset.act });
+      if (target) send({ cmd: "window", opts: { fullscreen: "toggle" } });
     }
     return true;
   }
