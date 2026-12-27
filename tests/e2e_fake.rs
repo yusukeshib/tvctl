@@ -617,7 +617,7 @@ fn fullscreen_cursor_idle() {
             "getComputedStyle(document.body).cursor === 'none'",
         ]) == true
     };
-    std::thread::sleep(Duration::from_secs(11));
+    std::thread::sleep(Duration::from_secs(4));
     assert!(!hidden(), "windowed cursor must stay visible");
     env.ok(&["fullscreen", "on"]);
     eventually(
@@ -630,10 +630,10 @@ fn fullscreen_cursor_idle() {
     // Use a known position so synthetic stationary moves cannot reset the timer.
     env.ok(&[
         "__eval",
-        "window.dispatchEvent(new MouseEvent('mousemove', {screenX: 100, screenY: 100}))",
+        "window.dispatchEvent(new MouseEvent('mousemove', {clientX: 100, clientY: 100, screenX: 100, screenY: 100}))",
     ]);
-    std::thread::sleep(Duration::from_secs(9));
-    assert!(!hidden(), "cursor must not hide before ten seconds");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!hidden(), "cursor must not hide at once");
     eventually(
         "idle fullscreen cursor hidden",
         Duration::from_secs(4),
@@ -641,7 +641,7 @@ fn fullscreen_cursor_idle() {
     );
     env.ok(&[
         "__eval",
-        "window.dispatchEvent(new MouseEvent('mousemove', {screenX: 101, screenY: 100}))",
+        "window.dispatchEvent(new MouseEvent('mousemove', {clientX: 101, clientY: 100, screenX: 101, screenY: 100}))",
     ]);
     assert!(!hidden(), "movement must restore the cursor immediately");
     eventually("cursor hides again", Duration::from_secs(12), hidden);

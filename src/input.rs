@@ -10,6 +10,9 @@ use crate::protocol::Request as Command;
 pub const WORLD: &str = "tvctl";
 pub const BINDING: &str = "__tvctlInputSend";
 
+/// What `cursor.js` sends when it hid a cursor that Chrome does not know of yet.
+pub const CURSOR: &str = "cursor";
+
 /// The page script.
 pub fn page_script() -> String {
     let parts = include_str!("ui/parts.js")
@@ -21,8 +24,9 @@ pub fn page_script() -> String {
     let bar = include_str!("ui/bar.js");
     let home = include_str!("ui/home.js");
     let input = include_str!("input.js");
+    let cursor = include_str!("cursor.js");
     let flash = include_str!("ui/flash.js");
-    format!("{parts}\n{flash}\n{bar}\n{home}\n{input}")
+    format!("{cursor}\n{parts}\n{flash}\n{bar}\n{home}\n{input}")
 }
 
 /// The empty page of the home, which `ui/home.js` draws.

@@ -302,6 +302,19 @@ impl Backend {
         }
     }
 
+    /// Moves a virtual mouse over the page, so that Chrome shows the page's cursor
+    /// (see `cursor.js`).
+    pub fn touch_cursor(&self) {
+        if let Some((inst, player)) = self.shown() {
+            let _ = inst.cdp.call(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseMoved", "x": 0, "y": 0 }),
+                Some(&player.session_id),
+                Duration::from_secs(5),
+            );
+        }
+    }
+
     /// Has the page given the state soon; `feedback` is what a command did.
     pub fn changed(&self, feedback: Option<Value>) {
         let _ = self.changes.send(feedback);
@@ -944,13 +957,6 @@ impl Backend {
         inst.cdp.call(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": duck::PAGE_SCRIPT }),
-            Some(&session_id),
-            Duration::from_secs(5),
-        )?;
-        // Hide an idle mouse cursor only in fullscreen (including embedded players).
-        inst.cdp.call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": include_str!("../cursor.js") }),
             Some(&session_id),
             Duration::from_secs(5),
         )?;
@@ -1724,12 +1730,11 @@ fn run_adapter(
     let adapter = plugin
         .file("chrome.js")
         .context("plugin has no chrome.js")?;
-    // These scripts are installed here too: `Page.addScriptToEvaluateOnNewDocument`
+    // The script is installed here too: `Page.addScriptToEvaluateOnNewDocument`
     // misses the document that was loading when the window opened.
     let watch = include_str!("../watch.js");
-    let cursor = include_str!("../cursor.js");
     let expr = format!(
-        "(async () => {{\nif (!window.__tvctl) {{\n{adapter}\n}}\n{watch}\n{cursor}\nreturn await window.__tvctl.run({action});\n}})()"
+        "(async () => {{\nif (!window.__tvctl) {{\n{adapter}\n}}\n{watch}\nreturn await window.__tvctl.run({action});\n}})()"
     );
     evaluate(inst, player, &expr, timeout)
 }

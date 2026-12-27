@@ -498,6 +498,9 @@ impl Router {
     /// Runs what the user did with the mouse in the player window. The page
     /// hears of it like of any other command; only lists are answered to it.
     fn input(self: &Arc<Self>, request: &input::Request) {
+        if request.payload == input::CURSOR {
+            return self.chrome.touch_cursor();
+        }
         let command = match input::parse(&request.payload) {
             Ok(Request::Player {
                 action: PlayerAction::Status,
