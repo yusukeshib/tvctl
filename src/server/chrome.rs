@@ -940,7 +940,21 @@ impl Backend {
 
     pub fn window(&self, opts: &WindowOpts) -> Result<Value> {
         let (inst, player) = self.window_now()?;
-        if let Some(on) = apply_window_opts(&inst, &player, opts)? {
+        let mut applied = opts.clone();
+        let last = *self.last_frame.lock().unwrap();
+        if let (Some(sw), Some((size, position))) = (opts.fullscreen, last)
+            && !opts.changes_geometry()
+            && geometry(&inst, &player)?.bounds["windowState"] == "fullscreen"
+            && !sw.resolve(true)
+        {
+            // Chrome may leave fullscreen to another place than the window had.
+            applied = WindowOpts {
+                size: Some(size),
+                position: Some(position),
+                ..WindowOpts::default()
+            };
+        }
+        if let Some(on) = apply_window_opts(&inst, &player, &applied)? {
             self.save_window(|w| w.fullscreen = on);
         }
         // Entering fullscreen means watching, and the idle cursor hides only
@@ -1328,7 +1342,9 @@ impl Backend {
             c.plugin.name().to_string()
         });
         let window = window_info(inst, player)?;
+        // On its way into fullscreen the window has sizes that are not its own.
         if window["fullscreen"] == false
+            && !*self.fullscreen.lock().unwrap()
             && let (Some(w), Some(h), Some(x), Some(y)) = (
                 window["size"]["width"].as_f64(),
                 window["size"]["height"].as_f64(),
