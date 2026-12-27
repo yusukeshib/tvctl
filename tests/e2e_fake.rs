@@ -1186,7 +1186,7 @@ fn search_on_the_home() {
         let v = status();
         v["home"] == false && v["player"]["state"] == "playing"
     });
-    let url = env.ok(&["eval", "location.pathname"]);
+    let url = env.ok(&["__eval", "location.pathname"]);
     assert!(url.to_string().contains("/video/3"), "{url}");
 
     // A failure is told there, and the next search takes its place.

@@ -72,6 +72,8 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       const img = make("img", "");
       img.referrerPolicy = "no-referrer";
       img.alt = "";
+      // Without it the card is a plain box.
+      img.addEventListener("error", () => img.remove());
       img.src = r.image;
       picture.prepend(img);
     }
