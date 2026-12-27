@@ -371,9 +371,9 @@ the new state, and the screen shows for a moment what was done (or why it failed
 
 Everything else, keys included, is ignored, except a click on an ad's skip button and the macOS
 shortcuts to close, quit, minimize, hide and switch windows (Cmd+W, Q, M, H, `).
-When a page needs the user ("Are you still watching?", a profile choice),
-`tvctl unlock` lets input through for 5 minutes, or until `tvctl lock` or the
-next `open`. Login windows are not affected.
+No command lets input through. Netflix's choice of a profile is made by tvctl (the first that is not
+for kids), and "Are you still watching?" on Netflix and YouTube is a pause: playing goes on.
+Login windows take input as usual.
 
 ## Blackout
 

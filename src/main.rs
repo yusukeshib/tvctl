@@ -202,11 +202,6 @@ enum Cmd {
         /// Output file (.png).
         path: std::path::PathBuf,
     },
-    /// Let mouse and keyboard input through to the site for 5 minutes (or until
-    /// `lock` or the next `open`), e.g. to answer "Are you still watching?".
-    Unlock,
-    /// Take mouse and keyboard input again after `unlock`.
-    Lock,
     /// Show the home over what plays, which goes on, or go back to it.
     Home {
         /// on or off.
@@ -690,8 +685,6 @@ fn plan(cmd: Cmd) -> Result<Plan> {
             method,
             params: serde_json::from_str(&params)?,
         },
-        Cmd::Unlock => Request::Unlock { on: true },
-        Cmd::Lock => Request::Unlock { on: false },
         Cmd::Seek { position } => seek_request(timeparse::parse_seek(&position)?),
         Cmd::Forward { duration } => {
             seek_request(Seek::Relative(timeparse::parse_duration(&duration)?))

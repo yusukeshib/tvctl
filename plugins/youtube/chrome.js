@@ -158,6 +158,13 @@ window.__tvctl = (() => {
     };
   }
 
+  // "Video paused. Continue watching?" is a dialog over the paused player.
+  function stillWatching() {
+    const dialog = document.querySelector("ytd-popup-container yt-confirm-dialog-renderer");
+    const button = dialog && dialog.offsetParent && dialog.querySelector("#confirm-button button, #confirm-button");
+    if (button) button.click();
+  }
+
   async function open(a) {
     const { id, start } = parseUrl(a.url);
     const here = new URL(location.href);
@@ -271,10 +278,11 @@ window.__tvctl = (() => {
     if (a.action === "status") return status();
     const p = requirePlayer();
     switch (a.action) {
-      case "play": p.playVideo(); return settleIn(p, 1);
+      case "play": stillWatching(); p.playVideo(); return settleIn(p, 1);
       case "pause": p.pauseVideo(); return settleIn(p, 2);
       case "toggle":
         if (p.getPlayerState() === 1) { p.pauseVideo(); return settleIn(p, 2); }
+        stillWatching();
         p.playVideo();
         return settleIn(p, 1);
       case "next": p.nextVideo(); return settle();
