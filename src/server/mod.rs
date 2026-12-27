@@ -329,13 +329,6 @@ impl Router {
             None => Err("unknown input".to_string()),
             Some(Input::Player(action)) => self.player(action),
             Some(Input::Window(opts)) => self.chrome.window(&opts).map_err(err),
-            Some(Input::Volume(step)) => self.player(PlayerAction::Status).and_then(|v| {
-                let current = v["player"]["volume"].as_f64().ok_or("no volume")?;
-                self.player(PlayerAction::Volume {
-                    level: Some(input::volume(current, step)),
-                    muted: None,
-                })
-            }),
         };
         if let Err(e) = result {
             log!("input: {name}: {e}");

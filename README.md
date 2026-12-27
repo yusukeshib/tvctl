@@ -348,12 +348,10 @@ and it does the same in every service:
 
 | Input | Action |
 |---|---|
-| Space, click | play / pause |
-| Left / Right | 10 seconds back / forward |
-| Up / Down | volume |
-| F, double click | fullscreen on / off |
+| Click | play / pause |
+| Double click | fullscreen on / off |
 
-Everything else is ignored, except a click on an ad's skip button and the macOS
+Everything else, keys included, is ignored, except a click on an ad's skip button and the macOS
 shortcuts to close, quit, minimize, hide and switch windows (Cmd+W, Q, M, H, `).
 When a page needs the user ("Are you still watching?", a profile choice),
 `tvctl unlock` lets input through for 5 minutes, or until `tvctl lock` or the

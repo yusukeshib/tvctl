@@ -869,16 +869,11 @@ fn input_control() {
     let wait = Duration::from_secs(5);
     let becomes = |k: &str, v: Value| eventually(&format!("{k} {v}"), wait, || status(k) == v);
 
-    key(&env, "Space", " ");
+    click(&env, 1);
     becomes("state", json!("paused"));
     click(&env, 1);
     becomes("state", json!("playing"));
-    key(&env, "ArrowRight", "ArrowRight");
-    becomes("current_time", json!(10));
-    key(&env, "ArrowLeft", "ArrowLeft");
-    becomes("current_time", json!(0));
-    key(&env, "ArrowDown", "ArrowDown");
-    becomes("volume", json!(95));
+    key(&env, "Space", " ");
     key(&env, "KeyK", "k");
     let wheel = json!({ "type": "mouseWheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": 50 });
     env.ok(&["__cdp", "Input.dispatchMouseEvent", &wheel.to_string()]);
@@ -887,7 +882,7 @@ fn input_control() {
     eventually("fullscreen", Duration::from_secs(10), fullscreen);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(status("state"), "playing", "a double click is no click");
-    key(&env, "KeyF", "f");
+    click(&env, 2);
     eventually("windowed", Duration::from_secs(10), || !fullscreen());
     assert_eq!(seen(), json!([]));
 
@@ -908,6 +903,7 @@ fn input_control() {
     assert_eq!(status("state"), "playing");
     env.ok(&["lock"]);
     key(&env, "Space", " ");
+    click(&env, 1);
     becomes("state", json!("paused"));
     assert_eq!(seen(), json!(["keydown", "keyup"]));
 }
