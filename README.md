@@ -88,6 +88,7 @@ tvctl screenshot shot.png            # PNG of the player window, even when cover
 tvctl home on / tvctl home off        # the home over what plays, which goes on / back to it
 tvctl stop                           # ends playback, shows the home
 
+tvctl recent                         # what was watched, newest first, with "start" to go on from
 tvctl search youtube 日本 ニュース ライブ          # => {"results": [{"kind", "title", "url", ...}]}
 tvctl search spotify 宇多田ヒカル --kind track --limit 5
 tvctl search netflix stranger things
@@ -364,6 +365,7 @@ the new state, and the screen shows for a moment what was done (or why it failed
 | Fullscreen | `tvctl fullscreen` |
 | Search field, a service, scrolling to the end | `tvctl search <SERVICE> <QUERY>`, `--limit` |
 | A result | `tvctl open <URL>` |
+| Something watched before | `tvctl open <URL> --start <TIME>`, as in `tvctl recent` |
 | Home, back to the video | `tvctl home on` / `tvctl home off` |
 | End playback | `tvctl stop` |
 

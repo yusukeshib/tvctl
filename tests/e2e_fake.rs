@@ -1220,3 +1220,108 @@ fn search_on_the_home() {
     );
     assert_eq!(status()["home"], false);
 }
+
+#[test]
+#[ignore = "launches Google Chrome"]
+fn recently_watched_and_heard() {
+    let env = Env::new();
+    let item = |n: u32, position: u32, watched: u32| {
+        json!({ "url": env.url(&format!("/video/{n}")), "service": "fake",
+                "title": format!("Watched {n}"), "image": env.url("/picture-0.svg"),
+                "position": position, "duration": 600, "started": 1000 - n, "until": 1100 - n,
+                "watched": watched })
+    };
+    let kept: Vec<_> = (1..=12)
+        .map(|n| {
+            item(
+                n,
+                if n == 2 { 590 } else { 300 },
+                if n == 3 { 55 } else { 90 },
+            )
+        })
+        .collect();
+    std::fs::create_dir_all(&env.data).unwrap();
+    std::fs::write(env.data.join("recent.json"), json!(kept).to_string()).unwrap();
+    env.up_windowed();
+    let wait = Duration::from_secs(20);
+    let shot = |name: &str| {
+        if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+            std::thread::sleep(Duration::from_secs(1));
+            let shot = std::path::Path::new(&dir).join(name);
+            env.ok(&["screenshot", shot.to_str().unwrap()]);
+        }
+    };
+    let seen = |name: &str| place(&env, "__tvctlHome", name).is_some();
+    let press = |name: &str| {
+        eventually(name, wait, || seen(name));
+        let (x, y) = place(&env, "__tvctlHome", name).unwrap();
+        for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            mouse(&env, ty, x, y);
+        }
+    };
+    let recent = || env.ok(&["recent"])["recent"].as_array().unwrap().clone();
+
+    // Number 3 was on for less than a minute.
+    let list = recent();
+    assert_eq!(list.len(), 11);
+    assert_eq!(list[0]["start"], 300.0);
+    assert_eq!(list[1]["finished"], true);
+    assert!(list[1].get("start").is_none());
+    eventually("the watched items", wait, || seen("recent 11"));
+    shot("recent.png");
+
+    // What was heard is told until a search takes it.
+    assert!(env.ok(&["status"])["heard"].is_null());
+    env.ok(&["heard", "ニュース", "流して"]);
+    assert_eq!(env.ok(&["status"])["heard"], "ニュース 流して");
+    env.ok(&["search", "fake", "news"]);
+    let v = env.ok(&["status"]);
+    assert!(v["heard"].is_null());
+    assert_eq!(v["search"]["heard"], "ニュース 流して");
+    eventually("one row of the watched items", wait, || {
+        seen("card 10") && seen("recent 5") && !seen("recent 6")
+    });
+    shot("heard.png");
+    // The two rows have the same columns.
+    let at = |name: &str| place(&env, "__tvctlHome", name).unwrap();
+    for column in [1, 5] {
+        let (above, below) = (
+            at(&format!("card {column}")),
+            at(&format!("recent {column}")),
+        );
+        assert!((above.0 - below.0).abs() < 2.0, "{above:?} {below:?}");
+        assert!(above.1 < below.1, "{above:?} {below:?}");
+    }
+    // Scrolled, the results have the page; at the top again the row is back.
+    let (x, y) = place(&env, "__tvctlHome", "card 1").unwrap();
+    let wheel = |by: i32| {
+        let wheel = json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": by });
+        env.ok(&["__cdp", "Input.dispatchMouseEvent", &wheel.to_string()]);
+    };
+    wheel(100);
+    eventually("the results alone", wait, || !seen("recent 1"));
+    eventually("the row again", wait, || {
+        wheel(-5000);
+        seen("recent 1")
+    });
+
+    // It goes on where it was left, and is not offered while it plays.
+    press("recent 1");
+    eventually("the item", wait, || {
+        let v = env.ok(&["status"]);
+        v["home"] == false && v["player"]["state"] == "playing"
+    });
+    let v = env.ok(&["status"]);
+    assert_eq!(v["player"]["opened"]["start"], 300.0);
+    env.ok(&["home", "on"]);
+    eventually("the others", wait, || {
+        seen("recent 1") && !seen("recent 11")
+    });
+
+    // Watched for the rest of its minute, it comes first.
+    let url = env.url("/video/3");
+    open(&env, "/video/3", &[]);
+    eventually("the new item", Duration::from_secs(40), || {
+        recent()[0]["url"] == url.as_str()
+    });
+}

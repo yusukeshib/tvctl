@@ -22,6 +22,7 @@ mod player_host;
 mod plugin;
 mod protocol;
 mod proxy;
+mod recent;
 mod server;
 mod shell;
 mod timeparse;
@@ -214,6 +215,16 @@ enum Cmd {
     },
     /// End playback and show the home.
     Stop,
+    /// List what was watched for a minute or more, newest first, with its `url`
+    /// and where to go on (`start`, for `tvctl open <URL> --start`).
+    Recent,
+    /// Show words on the home for 30 seconds: what a voice agent heard. The next
+    /// search from the command line shows them with its results.
+    Heard {
+        /// What the user said.
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
     /// Search a service (see `tvctl plugins` for which have search) and print
     /// results with URLs for `tvctl open`. Runs in a hidden tab of tvctl's Chrome
     /// (with its logins); the player is not touched.
@@ -726,6 +737,10 @@ fn plan(cmd: Cmd) -> Result<Plan> {
             on: matches!(mode, OnOff::On),
         },
         Cmd::Stop => Request::Stop,
+        Cmd::Recent => Request::Recent,
+        Cmd::Heard { text } => Request::Heard {
+            text: text.join(" "),
+        },
         Cmd::Screenshot { path } => {
             // The server has a different working directory; send an absolute path.
             let path = std::path::absolute(&path)?;
@@ -916,6 +931,11 @@ mod tests {
                 vec!["open", "https://tver.jp/episodes/ep1"],
                 json!({ "cmd": "open", "url": "https://tver.jp/episodes/ep1",
                         "start": null, "subtitles": null }),
+            ),
+            (
+                vec!["open", "https://tver.jp/episodes/ep1", "--start", "555"],
+                json!({ "cmd": "open", "url": "https://tver.jp/episodes/ep1",
+                        "start": 555.0, "subtitles": null }),
             ),
             (vec!["home", "on"], json!({ "cmd": "home", "on": true })),
             (vec!["home", "off"], json!({ "cmd": "home", "on": false })),

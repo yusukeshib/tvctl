@@ -27,6 +27,12 @@ pub enum Request {
         on: bool,
     },
     Stop,
+    /// What was watched and where it was left, newest first.
+    Recent,
+    /// Words a voice agent heard, for the home to show.
+    Heard {
+        text: String,
+    },
     /// Evaluate JavaScript in the player page (plugin development).
     Eval {
         script: String,
