@@ -850,11 +850,14 @@ fn input_control() {
     let wheel = json!({ "type": "mouseWheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": 50 });
     env.ok(&["__cdp", "Input.dispatchMouseEvent", &wheel.to_string()]);
     let fullscreen = || env.ok(&["status"])["window"]["fullscreen"] == true;
-    click(&env, 2);
+    env.ok(&["fullscreen", "on"]);
     eventually("fullscreen", Duration::from_secs(10), fullscreen);
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(status("state"), "playing", "a double click is no click");
     click(&env, 2);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status("state"), "paused", "a double click is one click");
+    env.ok(&["play"]);
+    env.ok(&["fullscreen", "off"]);
     eventually("windowed", Duration::from_secs(10), || !fullscreen());
     assert_eq!(seen(), json!([]));
 
@@ -878,4 +881,102 @@ fn input_control() {
     click(&env, 1);
     becomes("state", json!("paused"));
     assert_eq!(seen(), json!(["keydown", "keyup"]));
+}
+
+/// The control bar: shown by the mouse, runs every kind of action.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn control_bar() {
+    let env = Env::new();
+    env.up();
+    env.ok(&["fullscreen", "off"]);
+    open(&env, "/video/1", &[]);
+    let mouse = |ty: &str, x: f64, y: f64| {
+        let buttons = if ty == "mouseMoved" { "none" } else { "left" };
+        let params = json!({ "type": ty, "x": x, "y": y, "button": buttons, "clickCount": 1 });
+        // Stop closes the window before the button is released.
+        let _ = env.run(&["__cdp", "Input.dispatchMouseEvent", &params.to_string()]);
+    };
+    let place = |name: &str| -> Option<(f64, f64)> {
+        let tree = env.ok(&["__cdp", "Page.getFrameTree", "{}"]);
+        let world = env.ok(&[
+            "__cdp",
+            "Page.createIsolatedWorld",
+            &json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "tvctl" })
+                .to_string(),
+        ]);
+        let r = env.ok(&[
+            "__cdp",
+            "Runtime.evaluate",
+            &json!({
+                "expression": format!("__tvctlBar.where({})", json!(name)),
+                "contextId": world["executionContextId"],
+                "returnByValue": true,
+            })
+            .to_string(),
+        ]);
+        let v = &r["result"]["value"];
+        Some((v[0].as_f64()?, v[1].as_f64()?))
+    };
+    let wait = Duration::from_secs(5);
+    let press = |name: &str| {
+        mouse("mouseMoved", 300.0, 200.0);
+        mouse("mouseMoved", 310.0, 200.0);
+        eventually(name, wait, || place(name).is_some());
+        let (x, y) = place(name).unwrap();
+        for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            mouse(ty, x, y);
+        }
+    };
+    let status = |k: &str| player(&env.ok(&["status"]), k);
+    let becomes = |k: &str, v: Value| eventually(&format!("{k} {v}"), wait, || status(k) == v);
+
+    assert!(place("toggle").is_none(), "hidden until the mouse moves");
+    press("toggle");
+    becomes("state", json!("paused"));
+    press("forward");
+    becomes("current_time", json!(10));
+    press("next");
+    becomes("item", json!(1));
+    // The middle of the sliders.
+    press("position");
+    eventually("half", wait, || {
+        (f(&status("current_time")) - 300.0).abs() < 5.0
+    });
+    press("volume");
+    eventually("volume", wait, || {
+        (f(&status("volume")) - 50.0).abs() <= 2.0
+    });
+    press("mute");
+    becomes("muted", json!(true));
+    press("subtitles");
+    if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+        eventually("menu", wait, || place("item:\"ja\"").is_some());
+        let shot = std::path::Path::new(&dir).join("bar.png");
+        env.ok(&["screenshot", shot.to_str().unwrap()]);
+    }
+    press("item:\"ja\"");
+    becomes("subtitles", json!("ja"));
+    press("audio");
+    press("item:\"ja\"");
+    becomes("audio", json!("ja"));
+    press("speed");
+    press("item:1.5");
+    becomes("playback_rate", json!(1.5));
+    press("quality");
+    press("item:\"hd1080\"");
+    becomes("quality", json!("hd1080"));
+    let fullscreen = || env.ok(&["status"])["window"]["fullscreen"] == true;
+    press("fullscreen");
+    eventually("fullscreen", Duration::from_secs(10), fullscreen);
+    std::thread::sleep(Duration::from_secs(1));
+    press("fullscreen");
+    eventually("windowed", Duration::from_secs(10), || !fullscreen());
+    // It goes when the mouse rests beside it.
+    mouse("mouseMoved", 300.0, 150.0);
+    eventually("bar hidden", wait, || place("toggle").is_none());
+    // A service without an action has no button for it.
+    open(&env, "/v", &[]);
+    press("stop");
+    eventually("stopped", wait, || no_player(&env));
 }

@@ -109,8 +109,8 @@ that screen region. `tvctl <command> --help` describes every argument.
 - After 60 seconds paused or ended, the window turns black (`window.blackout`
   is true; screenshots are black). Playing, any player command except `status`, or the user
   moving the mouse over the window brings the picture back.
-- The site gets no mouse or keyboard input (a click is
-  play / pause, keys do nothing). When the user must answer something on the page, run `tvctl unlock`
+- The site gets no mouse or keyboard input (tvctl shows
+  its own control bar when the mouse moves; keys do nothing). When the user must answer something on the page, run `tvctl unlock`
   (5 minutes; `tvctl lock` ends it).
 - If the user closes the window, player commands fail with `no player is open`;
   `tvctl open` makes a new window.

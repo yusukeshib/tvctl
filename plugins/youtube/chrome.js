@@ -311,7 +311,15 @@ window.__tvctl = (() => {
   }
 
   // Loaded at document start on reloads/navigations: keep watch pages filled.
-  if (location.pathname === "/watch" && document.documentElement) fillWindow();
+  // The document may still be empty then.
+  if (location.pathname === "/watch") {
+    if (document.documentElement) fillWindow();
+    else new MutationObserver((_, o) => {
+      if (!document.documentElement) return;
+      o.disconnect();
+      fillWindow();
+    }).observe(document, { childList: true });
+  }
 
   return { run };
 })();
