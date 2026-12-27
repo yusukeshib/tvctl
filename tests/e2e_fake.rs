@@ -920,6 +920,53 @@ fn input_control() {
     assert_eq!(seen(), json!([]));
 }
 
+/// The site does not notice the mouse over it, except over an ad's skip button.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn hover_does_not_reach_the_site() {
+    let env = Env::new();
+    env.ok(&["server", "up"]);
+    env.ok(&["fullscreen", "off"]);
+    open(&env, "/video/1", &[]);
+    env.ok(&[
+        "__eval",
+        "window.seen = []; for (const [cls, left] of [['logo', 100], ['x-skip-ad-button', 300]]) {
+            const b = document.createElement('button');
+            b.className = cls;
+            b.style.cssText = `position:fixed;top:100px;left:${left}px;width:100px;height:100px;z-index:99999;pointer-events:auto`;
+            for (const t of ['pointerenter', 'mouseenter', 'mouseleave', 'click']) b.addEventListener(t, () => window.seen.push(cls + ' ' + t));
+            document.body.append(b);
+        } 1",
+    ]);
+    // What `:hover` goes by; it is never set by the mouse of DevTools.
+    let under = |x: u32| {
+        let script = format!("document.elementFromPoint({x}, 150).className");
+        env.ok(&["__eval", &script])
+    };
+    let seen = || env.ok(&["__eval", "window.seen"]);
+    mouse(&env, "mouseMoved", 140.0, 140.0);
+    mouse(&env, "mouseMoved", 150.0, 150.0);
+    assert_eq!(under(150), "");
+    mouse(&env, "mouseMoved", 250.0, 150.0);
+    assert_eq!(seen(), json!([]));
+    mouse(&env, "mouseMoved", 350.0, 150.0);
+    assert_eq!(under(350), "x-skip-ad-button");
+    mouse(&env, "mousePressed", 350.0, 150.0);
+    mouse(&env, "mouseReleased", 350.0, 150.0);
+    let seen = seen();
+    let seen = seen.as_array().unwrap();
+    assert!(seen.contains(&json!("x-skip-ad-button mouseenter")));
+    assert!(seen.contains(&json!("x-skip-ad-button click")), "{seen:?}");
+
+    // The site cannot drop it for good.
+    env.ok(&[
+        "__eval",
+        "for (const s of document.querySelectorAll('html > style')) s.remove(); 1",
+    ]);
+    mouse(&env, "mouseMoved", 150.0, 150.0);
+    assert_eq!(under(150), "");
+}
+
 /// The control bar: shown by the mouse, runs every kind of action.
 #[test]
 #[ignore = "opens windows; run with --ignored"]

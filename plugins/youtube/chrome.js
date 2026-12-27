@@ -69,6 +69,11 @@ window.__tvctl = (() => {
           width: 100vw !important; height: 100vh !important;
           z-index: 2147483646 !important; background: #000 !important;
         }
+        /* The channel's logo, cards, and what is offered at the end or in a pause. */
+        #movie_player :is(.annotation, .iv-drawer, .ytp-cards-button, .ytp-cards-teaser,
+          .ytp-ce-element, .ytp-ce-hide-button-container, .html5-endscreen,
+          .ytp-autonav-endscreen-countdown-overlay, .ytp-pause-overlay,
+          .ytp-suggested-action) { display: none !important; }
         #movie_player video { object-fit: contain !important; }
       `;
       document.documentElement.appendChild(s);

@@ -8,13 +8,31 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   const SYSTEM_KEYS = ["KeyW", "KeyQ", "KeyM", "KeyH", "Backquote"];
   const TYPES = [
     "keydown", "keypress", "keyup", "beforeinput",
-    "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointerrawupdate",
-    "mousedown", "mouseup", "mousemove", "mouseover", "mouseout",
+    "pointerdown", "pointerup", "pointermove", "pointerover", "pointerout", "pointerenter", "pointerleave", "pointerrawupdate",
+    "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseenter", "mouseleave",
     "click", "auxclick", "dblclick", "contextmenu", "wheel",
     "touchstart", "touchmove", "touchend", "dragstart", "dragenter", "dragover", "drop",
   ];
   // Only the user can skip an ad: sites refuse scripted clicks.
   const SKIP_AD = "[class*='skip-ad'], [class*='ad-skip']";
+  // The site's `:hover` styles: nothing of it is under the mouse. Frames take this in themselves,
+  // as an ad's skip button may be in one.
+  const style = document.createElement("style");
+  style.textContent = `
+    body, body * { pointer-events: none !important; }
+    body iframe, body :is(${SKIP_AD}), body :is(${SKIP_AD}) * { pointer-events: auto !important; }
+  `;
+  // From the first element on, and again when the site drops it.
+  const keep = new MutationObserver(addStyle);
+  function addStyle() {
+    const root = document.documentElement;
+    if (!root) return;
+    keep.observe(root, { childList: true });
+    if (style.parentNode !== root) root.append(style);
+  }
+  keep.observe(document, { childList: true });
+  addStyle();
+
   let pressed = false;
   const bar = globalThis.__tvctlBar;
   const home = globalThis.__tvctlHome;
