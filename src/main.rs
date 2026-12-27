@@ -206,6 +206,12 @@ enum Cmd {
     Unlock,
     /// Take mouse and keyboard input again after `unlock`.
     Lock,
+    /// Show the home over what plays, which goes on, or go back to it.
+    Home {
+        /// on or off.
+        #[arg(value_enum)]
+        mode: OnOff,
+    },
     /// End playback and show the home.
     Stop,
     /// Search a service (see `tvctl plugins` for which have search) and print
@@ -308,6 +314,12 @@ enum ServerCmd {
     Down,
     /// Show whether the server is running, its pid, players and mode.
     Status,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -710,6 +722,9 @@ fn plan(cmd: Cmd) -> Result<Plan> {
                 ..Default::default()
             },
         },
+        Cmd::Home { mode } => Request::Home {
+            on: matches!(mode, OnOff::On),
+        },
         Cmd::Stop => Request::Stop,
         Cmd::Screenshot { path } => {
             // The server has a different working directory; send an absolute path.
@@ -892,6 +907,8 @@ mod tests {
                 vec!["fullscreen"],
                 json!({ "cmd": "window", "opts": window }),
             ),
+            (vec!["home", "on"], json!({ "cmd": "home", "on": true })),
+            (vec!["home", "off"], json!({ "cmd": "home", "on": false })),
             (vec!["stop"], json!({ "cmd": "stop" })),
         ] {
             assert_eq!(req(&args), sent, "{args:?}");

@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -61,6 +61,8 @@ struct Content {
     /// Identifies this content: every `open` gets a new generation.
     generation: u64,
     last_status: Value,
+    /// Whether the home covers it.
+    home: bool,
 }
 
 /// The player window (or a hidden tab).
@@ -121,6 +123,10 @@ pub struct Backend {
     wake: Sender<()>,
     wakes: Mutex<Option<Receiver<()>>>,
     next_generation: AtomicU64,
+    /// Tells the router that the page needs the state, with what a command did.
+    changes: Sender<Option<Value>>,
+    /// An `open` is in progress; it tells of its end itself.
+    opening: AtomicBool,
     /// Size and position of the window when it last reported them (not in
     /// fullscreen); a new window opens there.
     last_frame: Mutex<Option<Frame>>,
@@ -259,7 +265,8 @@ fn read_devtools_port(profile: &Path) -> Option<String> {
 }
 
 impl Backend {
-    pub fn new() -> Backend {
+    /// `changes` hears whenever the page must be given the state (`show_state`).
+    pub fn new(changes: Sender<Option<Value>>) -> Backend {
         let saved = load_window(&window_file());
         let (wake, wakes) = std::sync::mpsc::channel();
         Backend {
@@ -272,6 +279,8 @@ impl Backend {
             wake,
             wakes: Mutex::new(Some(wakes)),
             next_generation: AtomicU64::new(0),
+            changes,
+            opening: AtomicBool::new(false),
             last_frame: Mutex::new(saved.frame),
             fullscreen: Mutex::new(saved.fullscreen),
             pac: Mutex::new(None),
@@ -294,6 +303,79 @@ impl Backend {
                 Duration::from_secs(5),
             );
         }
+    }
+
+    /// Has the page given the state soon; `feedback` is what a command did.
+    pub fn changed(&self, feedback: Option<Value>) {
+        let _ = self.changes.send(feedback);
+    }
+
+    pub fn opening(&self) -> bool {
+        self.opening.load(Ordering::SeqCst)
+    }
+
+    /// What `tvctl status` answers.
+    pub fn status(&self) -> Result<Value> {
+        let (inst, player) = self.shown().context("no window")?;
+        let status = match player.plugin() {
+            Some(_) => run_adapter(
+                &inst,
+                &player,
+                &json!({ "action": "status" }),
+                Duration::from_secs(10),
+            )?,
+            None => Value::Null,
+        };
+        self.respond(&inst, &player, status)
+    }
+
+    /// Gives the page the state to draw.
+    pub fn show_state(&self, state: &Value) -> Result<()> {
+        let (inst, player) = self.shown().context("no window")?;
+        let call = |method: &str, params: Value| {
+            inst.cdp.call(
+                method,
+                params,
+                Some(&player.session_id),
+                Duration::from_secs(5),
+            )
+        };
+        let tree = call("Page.getFrameTree", json!({}))?;
+        // Returns the world the page script runs in.
+        let world = call(
+            "Page.createIsolatedWorld",
+            json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": input::WORLD }),
+        )?;
+        call(
+            "Runtime.evaluate",
+            json!({
+                "expression": input::state_script(state),
+                "contextId": world["executionContextId"],
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Shows the home over what plays, or takes it away. While nothing plays the
+    /// home is there anyway.
+    pub fn home(&self, on: bool) -> Result<Value> {
+        match self.player(None) {
+            Ok((inst, player)) => {
+                if let Some(c) = &mut *player.content.lock().unwrap() {
+                    c.home = on;
+                }
+                let _ = evaluate(
+                    &inst,
+                    &player,
+                    blackout::WAKE_SCRIPT,
+                    Duration::from_secs(2),
+                );
+            }
+            Err(gone) if !on => return Err(gone.into()),
+            Err(_) => {}
+        }
+        self.changed(None);
+        self.window(&WindowOpts::default())
     }
 
     /// Lets input through to the site for a while, or stops that.
@@ -696,6 +778,7 @@ impl Backend {
         }
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let stopped = || self.stops.load(Ordering::SeqCst) != stops;
+        self.opening.store(true, Ordering::SeqCst);
         let result = self
             .open_inner(generation, plugin, action, opts, prepare, &stopped)
             .map_err(|e| {
@@ -717,6 +800,8 @@ impl Backend {
         {
             self.show_home(&inst, &window);
         }
+        self.opening.store(false, Ordering::SeqCst);
+        self.changed(None);
         result.map(|v| (generation, v))
     }
 
@@ -759,6 +844,7 @@ impl Backend {
             adapter_script,
             generation,
             last_status: Value::Null,
+            home: false,
         });
         let from_home = old.is_none();
         if let Some(old) = old {
@@ -832,7 +918,10 @@ impl Backend {
         let shown =
             set_input(inst, window, 0).and_then(|()| navigate(inst, window, &input::home_url()));
         match shown {
-            Ok(()) => forget_history(inst, window),
+            Ok(()) => {
+                forget_history(inst, window);
+                self.changed(None);
+            }
             Err(e) => {
                 log!("chrome: showing the home: {e:#}");
                 close_tab(inst, window);
@@ -962,16 +1051,7 @@ impl Backend {
         if opts.fullscreen.is_some() {
             focus(&inst, &player);
         }
-        let status = match player.plugin() {
-            Some(_) => run_adapter(
-                &inst,
-                &player,
-                &json!({ "action": "status" }),
-                Duration::from_secs(10),
-            )?,
-            None => Value::Null,
-        };
-        self.respond(&inst, &player, status)
+        self.status()
     }
 
     /// Changes how the next window opens, now and after a restart.
@@ -1335,7 +1415,9 @@ impl Backend {
 
     /// The answer to a command: what plays (nulls at the home) and the window.
     fn respond(&self, inst: &Instance, player: &ChromePlayer, result: Value) -> Result<Value> {
+        let mut home = true;
         let service = player.content.lock().unwrap().as_mut().map(|c| {
+            home = c.home;
             if result.is_object() {
                 c.last_status = result.clone();
             }
@@ -1357,7 +1439,6 @@ impl Backend {
                 self.save_window(|w| w.frame = frame);
             }
         }
-        let home = service.is_none();
         let mut answer = json!({
             "home": home,
             "service": service,

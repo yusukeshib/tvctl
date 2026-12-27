@@ -18,6 +18,7 @@ if (window.top === window && !window.__tvctlBlackout) window.__tvctlBlackout = (
   let idleSince = null;
   let pointer = null;
   let polling = false;
+  let known = null;
 
   function overlay() {
     if (el) return el;
@@ -62,13 +63,22 @@ if (window.top === window && !window.__tvctlBlackout) window.__tvctlBlackout = (
     if (idleSince !== null) idleSince = Date.now();
   }
 
+  // Tells the controls on screen (input.js) that something changed.
+  function tell(s) {
+    const now = JSON.stringify([s.state, s.title, s.episode, s.duration, s.volume, s.muted, s.playback_rate, s.subtitles, s.audio, s.quality]);
+    if (known !== null && now !== known) document.dispatchEvent(new Event("__tvctl_changed"));
+    known = now;
+  }
+
   async function tick() {
     if (polling || !(window.__tvctl && window.__tvctl.run)) return;
     polling = true;
     let idle = false;
     try {
       const s = await window.__tvctl.run({ action: "status" });
-      idle = !!s && IDLE_STATES.includes(s.state);
+      // The home is in use, not a picture left standing.
+      idle = !!s && IDLE_STATES.includes(s.state) && !document.getElementById("__tvctl_home");
+      tell(s || {});
     } catch (_) {
       idle = false;
     } finally {
@@ -80,7 +90,7 @@ if (window.top === window && !window.__tvctlBlackout) window.__tvctlBlackout = (
       return;
     }
     if (idleSince === null) idleSince = Date.now();
-    if (!shown && Date.now() - idleSince >= DELAY_MS) show();
+    if (DELAY_MS > 0 && !shown && Date.now() - idleSince >= DELAY_MS) show();
   }
 
   // At the window, before the input control and the site see the event.
@@ -103,7 +113,7 @@ if (window.top === window && !window.__tvctlBlackout) window.__tvctlBlackout = (
   }
   // Re-stack above an element that entered fullscreen while black.
   document.addEventListener("fullscreenchange", () => { if (shown) show(); });
-  if (DELAY_MS > 0) setInterval(tick, POLL_MS);
+  setInterval(tick, POLL_MS);
 
   return {
     get shown() { return shown; },
