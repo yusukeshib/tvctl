@@ -381,7 +381,7 @@ Login windows take input as usual.
 
 ## Mouse cursor
 
-In fullscreen, the mouse cursor hides after 10 seconds without movement.
+In fullscreen, the mouse cursor hides after 3 seconds without movement.
 Moving the mouse shows it again; leaving fullscreen restores the normal cursor.
 macOS hides it only while the player's Chrome is the active app, so `open`,
 and `fullscreen` activate it.

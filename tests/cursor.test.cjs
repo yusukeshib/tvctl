@@ -22,8 +22,12 @@ function page(initialFullscreen = false) {
     documentElement: { appendChild: (style) => styles.add(style) },
     createElement: () => ({ remove() { styles.delete(this); } }),
   };
+  const sent = [];
+  const window = target('window');
+  window.top = window;
   const context = vm.createContext({
-    window: target('window'), document, matchMedia: () => media,
+    window, document, matchMedia: () => media,
+    __tvctlInputSend: (payload) => sent.push(payload),
     setTimeout(fn, delay) { timers.set(++id, { fn, at: now + delay }); return id; },
     clearTimeout: (id) => timers.delete(id),
   });
@@ -42,7 +46,9 @@ function page(initialFullscreen = false) {
       document.fullscreenElement = on ? {} : null;
       emit('document:fullscreenchange');
     },
-    move(x, y) { emit('window:mousemove', { screenX: x, screenY: y }); },
+    move(x, y) { emit('window:mousemove', { type: 'mousemove', clientX: x, clientY: y, screenX: x, screenY: y }); },
+    virtualMove() { emit('window:mousemove', { type: 'mousemove', clientX: 0, clientY: 0, screenX: 0, screenY: 0, buttons: 0 }); },
+    sent,
     reinstall() { vm.runInContext(script, context); },
     timerCount: () => timers.size,
   };
@@ -56,15 +62,15 @@ test('windowed cursor never hides', () => {
   assert.equal(p.timerCount(), 0);
 });
 
-test('fullscreen hides at ten seconds; movement restores and restarts the wait', () => {
+test('fullscreen hides at three seconds; movement restores and restarts the wait', () => {
   const p = page(true);
-  p.tick(9999);
+  p.tick(2999);
   assert.equal(p.hidden(), false);
   p.tick(1);
   assert.equal(p.hidden(), true);
   p.move(1, 1);
   assert.equal(p.hidden(), false);
-  p.tick(9999);
+  p.tick(2999);
   assert.equal(p.hidden(), false);
   p.tick(1);
   assert.equal(p.hidden(), true);
@@ -73,7 +79,7 @@ test('fullscreen hides at ten seconds; movement restores and restarts the wait',
 test('stationary synthetic movement does not postpone hiding', () => {
   const p = page(true);
   p.move(10, 20);
-  p.tick(9000);
+  p.tick(2000);
   p.move(10, 20);
   p.tick(1000);
   assert.equal(p.hidden(), true);
@@ -83,16 +89,16 @@ test('stationary synthetic movement does not postpone hiding', () => {
 
 test('leaving fullscreen restores cursor and cancels pending hiding', () => {
   const p = page(true);
-  p.tick(10000);
+  p.tick(3000);
   p.fullscreen(false);
   assert.equal(p.hidden(), false);
   p.fullscreen(true);
-  p.tick(9000);
+  p.tick(2000);
   p.fullscreen(false);
-  p.tick(10000);
+  p.tick(3000);
   assert.equal(p.hidden(), false);
   p.fullscreen(true);
-  p.tick(9999);
+  p.tick(2999);
   assert.equal(p.hidden(), false);
   p.tick(1);
   assert.equal(p.hidden(), true);
@@ -101,7 +107,7 @@ test('leaving fullscreen restores cursor and cancels pending hiding', () => {
 test('DOM fullscreen also works', () => {
   const p = page();
   p.domFullscreen(true);
-  p.tick(10000);
+  p.tick(3000);
   assert.equal(p.hidden(), true);
   p.domFullscreen(false);
   assert.equal(p.hidden(), false);
@@ -113,4 +119,18 @@ test('repeated injection does not duplicate timers or listeners', () => {
   assert.equal(p.timerCount(), 1);
   p.move(1, 2);
   assert.equal(p.timerCount(), 1);
+});
+
+test('a mouse that never moved gets a virtual move, which does not bring the cursor back', () => {
+  const p = page(true);
+  p.tick(3000);
+  assert.deepEqual(p.sent, ['cursor']);
+  p.virtualMove();
+  assert.equal(p.hidden(), true);
+  assert.equal(p.timerCount(), 0);
+  p.move(5, 5);
+  assert.equal(p.hidden(), false);
+  p.tick(3000);
+  assert.equal(p.hidden(), true);
+  assert.equal(p.sent.length, 1);
 });

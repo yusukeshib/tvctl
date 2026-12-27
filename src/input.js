@@ -87,6 +87,7 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     e.stopImmediatePropagation();
     if (home && home.typing(e)) return;
     if (!(e.type.startsWith("key") && e.metaKey && SYSTEM_KEYS.includes(e.code))) e.preventDefault();
+    if (globalThis.__tvctlCursor.virtual(e)) return;
     if (ui().handle(e)) {
       if (e.type === "pointerdown") pressed = false;
     } else if (e.type === "pointerdown") pressed = e.button === 0;
