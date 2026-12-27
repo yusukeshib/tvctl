@@ -183,10 +183,11 @@ impl Endpoint {
 /// The PAC script for `plugins` and `config`: each region plugin's
 /// `proxy_domains` (and their subdomains) go to that region's proxy, with no
 /// DIRECT fallback (a dead proxy fails instead of revealing the real location);
-/// everything else is DIRECT. None when no region plugin has a proxy, so Chrome
+/// its `direct_domains` and everything else are DIRECT. None when no region plugin has a proxy, so Chrome
 /// runs without a PAC.
 pub fn pac<'a>(plugins: impl IntoIterator<Item = &'a Plugin>, config: &Config) -> Option<String> {
     let mut rules: BTreeMap<String, String> = BTreeMap::new();
+    let mut direct: Vec<String> = Vec::new();
     for p in plugins {
         let Some(region) = p.manifest.region.as_deref() else {
             continue;
@@ -197,13 +198,17 @@ pub fn pac<'a>(plugins: impl IntoIterator<Item = &'a Plugin>, config: &Config) -
         for d in p.proxy_domains() {
             rules.insert(d.to_ascii_lowercase(), endpoint.pac_entry());
         }
+        let domains = p.manifest.direct_domains.iter();
+        direct.extend(domains.map(|d| d.to_ascii_lowercase()));
     }
     if rules.is_empty() {
         return None;
     }
     let mut s =
         String::from("function FindProxyForURL(url, host) {\n  host = host.toLowerCase();\n");
-    for (domain, entry) in &rules {
+    // First, as they are below the proxied ones.
+    let direct = direct.iter().map(|d| (d, "DIRECT"));
+    for (domain, entry) in direct.chain(rules.iter().map(|(d, e)| (d, e.as_str()))) {
         let d = serde_json::to_string(domain).expect("string");
         let dot = serde_json::to_string(&format!(".{domain}")).expect("string");
         let e = serde_json::to_string(entry).expect("string");
@@ -455,5 +460,18 @@ mod tests {
         assert_eq!(s["regions"]["jp"]["plugins"], json!(["tver"]));
         let s = status(&plugins, &config(&[("jp", "socks5://127.0.0.1:1")]));
         assert_eq!(s["regions"]["jp"]["reachable"], json!(false));
+    }
+
+    #[test]
+    fn direct_domains_come_before_the_proxied_ones() {
+        let tver = plugin(
+            "name = \"tver\"\ndomains = [\"tver.jp\"]\nactions = []\nregion = \"jp\"\n\
+             direct_domains = [\"statics.tver.jp\"]\n",
+        );
+        let config = config(&[("jp", "socks5://127.0.0.1:1080")]);
+        let script = pac([&tver], &config).unwrap();
+        let direct = script.find("statics.tver.jp").unwrap();
+        assert!(script[direct..].contains("return \"DIRECT\""), "{script}");
+        assert!(direct < script.find("\"tver.jp\"").unwrap(), "{script}");
     }
 }

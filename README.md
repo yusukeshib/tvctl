@@ -515,7 +515,8 @@ Each service is a directory `plugins/<name>/`:
     lowercase country code such as `jp`), so it needs that region's proxy
     (`tvctl proxy import` or `set`), and `proxy_domains`: the hosts (with subdomains)
     that go through it, such as the site, its APIs and its video CDN
-    (default: `domains`).
+    (default: `domains`); `direct_domains` are hosts below those that answer
+    everywhere, such as the one of its pictures, and are reached directly.
 - `chrome.js`: the adapter. It is loaded into every document of the player
   window while that plugin's content is shown, so it can restore its page state
   after reloads.
