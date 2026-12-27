@@ -7,6 +7,7 @@ mod chrome;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use crate::player_host::{self, HostError};
 use crate::plugin::{Plugin, Registry};
 use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
 use crate::proxy;
+use crate::recent::{self, Recent};
 
 pub use chrome::Gone;
 
@@ -44,6 +46,12 @@ struct Router {
     search: Mutex<Shown>,
     /// The URL last given to `open`, to mark its result.
     opened: Mutex<Option<String>>,
+    /// Nothing was seen playing since that `open`.
+    fresh: AtomicBool,
+    /// What was watched.
+    recent: Recent,
+    /// Words a voice agent heard, until a search takes them or `HEARD` is over.
+    heard: Mutex<Option<(String, Instant)>>,
 }
 
 /// A search, without how many results it wants.
@@ -84,6 +92,11 @@ const TUNNEL_WAIT: Duration = Duration::from_secs(15);
 const TUNNEL_IDLE: Duration = Duration::from_secs(5 * 60);
 /// How often unused tunnels are looked for and broken used ones restarted.
 const REAP_EVERY: Duration = Duration::from_secs(15);
+
+/// How often the player is looked at for `recent`.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// How long the home shows heard words that lead to no search.
+const HEARD: Duration = Duration::from_secs(30);
 
 /// How often logins are looked at for `keep_logins_alive`.
 const KEEPALIVE_CHECK: Duration = Duration::from_secs(60 * 60);
@@ -165,6 +178,7 @@ impl player_host::Host for Router {
             ..WindowOpts::default()
         };
         *self.opened.lock().unwrap() = None;
+        self.fresh.store(true, Ordering::SeqCst);
         self.chrome
             .open(plugin, action, &window, expect, || self.prepare(plugin))
             .map_err(host_error)
@@ -216,7 +230,7 @@ impl Router {
     /// on screen), and has the page show what it did.
     fn handle(&self, req: Request) -> Result<Value, String> {
         let feedback = input::feedback(&req);
-        let window = matches!(req, Request::Window { .. });
+        let window = matches!(req, Request::Window { .. } | Request::Heard { .. });
         let open = matches!(req, Request::Open { .. });
         let result = self.run_command(req);
         match (&result, feedback) {
@@ -265,6 +279,7 @@ impl Router {
                     "subtitles": subtitles,
                 });
                 *self.opened.lock().unwrap() = Some(asked);
+                self.fresh.store(true, Ordering::SeqCst);
                 self.chrome
                     .open(plugin, action, &WindowOpts::default(), None, || {
                         self.prepare(plugin)
@@ -277,12 +292,22 @@ impl Router {
                 let mut v = self.player(action)?;
                 if status {
                     v["search"] = self.search.lock().unwrap().state.clone();
+                    v["heard"] = json!(self.heard());
                 }
                 Ok(v)
             }
             Request::Window { opts } => self.chrome.window(&opts).map_err(err),
             Request::Home { on } => self.chrome.home(on).map_err(err),
             Request::Stop => self.chrome.close(None).map_err(err),
+            Request::Recent => Ok(json!({ "recent": self.recent.list() })),
+            Request::Heard { text } => {
+                let text: String = text.trim().chars().take(200).collect();
+                if text.is_empty() {
+                    return Err("no words".to_string());
+                }
+                *self.heard.lock().unwrap() = Some((text.clone(), Instant::now()));
+                Ok(json!({ "heard": text }))
+            }
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
             Request::Cdp { method, params } => self.chrome.cdp(&method, params).map_err(err),
             Request::Unlock { on } => self.chrome.unlock(on).map_err(err),
@@ -366,6 +391,11 @@ impl Router {
             state["results"] = match shown.state.get_mut("results") {
                 Some(results) if more => results.take(),
                 _ => json!([]),
+            };
+            state["heard"] = match self.heard.lock().unwrap().take() {
+                Some((words, _)) => json!(words),
+                None if more => shown.state["heard"].take(),
+                None => Value::Null,
             };
             shown.id += 1;
             shown.asked = Some(asked.clone());
@@ -454,6 +484,8 @@ impl Router {
             }) => return self.chrome.changed(None),
             // These take a while; what is pressed meanwhile does not wait for them.
             Ok(command @ (Request::Search { .. } | Request::Open { .. })) => {
+                // The user went on with the mouse.
+                *self.heard.lock().unwrap() = None;
                 let (router, payload) = (self.clone(), request.payload.clone());
                 std::thread::spawn(move || {
                     if let Err(e) = router.handle(command) {
@@ -476,6 +508,75 @@ impl Router {
                 }
             }
         }
+    }
+
+    /// The words heard last, while they are new.
+    fn heard(&self) -> Option<String> {
+        let heard = self.heard.lock().unwrap();
+        let (words, at) = heard.as_ref()?;
+        (at.elapsed() < HEARD).then(|| words.clone())
+    }
+
+    /// Looks at the player every few seconds, to know what was watched and how
+    /// far. Never returns.
+    fn watch_player(&self) {
+        loop {
+            std::thread::sleep(LOOK_EVERY);
+            let over = {
+                let mut heard = self.heard.lock().unwrap();
+                heard.take_if(|(_, at)| at.elapsed() >= HEARD).is_some()
+            };
+            if self.look() || over {
+                self.chrome.changed(None);
+            }
+        }
+    }
+
+    /// Whether the list of watched items changed.
+    fn look(&self) -> bool {
+        if self.chrome.opening() || !self.chrome.has_player() {
+            return false;
+        }
+        let Ok(status) = self.chrome.status() else {
+            return false;
+        };
+        // Such pages do not open by their URL (AirPlay).
+        let service = status["service"]
+            .as_str()
+            .and_then(|s| self.registry.get(s));
+        if self.chrome.opening() || service.is_none_or(|p| p.manifest.opened_by.is_some()) {
+            return false;
+        }
+        self.recent.observe(&status, |new| self.found(new))
+    }
+
+    /// Picture of what plays: the one of the result it was opened from, else the page's.
+    fn found(&self, new: bool) -> recent::Found {
+        let mut found = recent::Found::default();
+        // Later items of the same page are not what was opened, and the page may
+        // still describe the first.
+        let first = new && self.fresh.swap(false, Ordering::SeqCst);
+        if first && let Some(opened) = &*self.opened.lock().unwrap() {
+            let shown = self.search.lock().unwrap();
+            let mut results = shown.state["results"].as_array().into_iter().flatten();
+            if let Some(result) = results.find(|r| r["url"] == *opened) {
+                found.image = result["image"].as_str().map(str::to_string);
+                found.live = result["live"] == true;
+            }
+        }
+        if found.image.is_none() {
+            let script = format!(
+                "(() => {{
+                    const art = (navigator.mediaSession.metadata || {{}}).artwork || [];
+                    const meta = {first} && document.querySelector('meta[property=\"og:image\"]');
+                    return (art.length ? art[art.length - 1].src : meta && meta.content) || null;
+                }})()"
+            );
+            let picture = self.chrome.eval(&script).ok();
+            found.image = picture.and_then(|p| p.as_str().map(str::to_string));
+        }
+        found.image = found.image.filter(|url| url.starts_with("http"));
+        found
     }
 
     /// Gives the page the state after each change, in order. Never returns.
@@ -503,6 +604,11 @@ impl Router {
             if state["home"] == true {
                 state["search"] = self.search.lock().unwrap().state.clone();
                 state["opened"] = json!(*self.opened.lock().unwrap());
+                state["heard"] = json!(self.heard());
+                // What plays is on already.
+                let mut recent = self.recent.list();
+                recent.retain(|i| i["url"] != state["player"]["url"]);
+                state["recent"] = json!(recent);
                 let services = self.registry.plugins().iter();
                 state["services"] = services
                     .filter(|p| p.manifest.search.is_some())
@@ -860,6 +966,9 @@ pub fn run() -> Result<()> {
         region_users: Arc::default(),
         search: Mutex::default(),
         opened: Mutex::default(),
+        fresh: AtomicBool::new(false),
+        recent: Recent::load(&crate::auth::data_dir().join("recent.json")),
+        heard: Mutex::default(),
     });
     // Tunnels start when their region is first used.
     router.set_proxy(proxy::load(), false);
@@ -889,6 +998,8 @@ pub fn run() -> Result<()> {
     });
     let state_host = router.clone();
     std::thread::spawn(move || state_host.show_changes(&changes));
+    let watcher = router.clone();
+    std::thread::spawn(move || watcher.watch_player());
     let window_host = router.clone();
     std::thread::spawn(move || window_host.chrome.keep_window());
     let duck_host = router.clone();

@@ -1,4 +1,4 @@
-// The home: search and its results, on a dark layer over the player, which plays on behind it, or
+// The home: search and its results, what was watched and what the voice agent heard, on a dark layer over the player, which plays on behind it, or
 // over tvctl's own empty page (a data: URL, see input::home_url) while nothing plays. Lives in the
 // isolated world of input.js, which hands it the input events and the server's state.
 if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (() => {
@@ -14,7 +14,8 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   let on = false;
   let search = null; // the server's: { service, query, kind, site, sort, limit, results, total?, searching, error? }
   let asked = ""; // which search is on screen
-  let drawn = ""; // which results are
+  let recent = []; // watched items, newest first: { url, service, title, image?, position?, duration?, start?, finished }
+  let deep = false; // scrolled into the results: they have the whole page
   let services = [];
   let service = null; // the marked one
   let focusing = false; // this press put the cursor in the field
@@ -28,6 +29,8 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     el.line = make("div", "line");
     el.heading = make("h3", "", [T("Results", "検索結果")]);
     el.cards = make("div", "cards");
+    el.watched = make("h3", "", [T("Recently watched", "最近見たもの")]);
+    el.recent = make("div", "cards");
     el.title = make("div", "title", [T("Nothing is playing", "再生中のものはありません")]);
     el.error = make("div", "sub error");
     el.empty = make("div", "middle", [el.title, el.error]);
@@ -38,7 +41,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     el.back.hidden = el.stop.hidden = empty;
     root = layer("__tvctl_home", make("div", "ui on home", [
       el.empty,
-      make("div", "find", [el.field, el.line, el.heading, el.cards]),
+      make("div", "find", [el.field, el.line, el.heading, el.cards, el.watched, el.recent]),
       el.services,
       make("div", "corner", [el.back, el.stop, el.fullscreen]),
     ]));
@@ -66,8 +69,8 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     const format = d ? { month: "short", day: "numeric" } : { month: "long" };
     return new Intl.DateTimeFormat(T("en", "ja"), format).format(new Date(y, m - 1, d || 1));
   }
-  function card(r, i) {
-    const picture = make("div", "picture", [make("em", "", [String(i + 1)])]);
+  function card(act, i, r, about, over) {
+    const picture = make("div", "picture", over);
     if (r.image) {
       const img = make("img", "");
       img.referrerPolicy = "no-referrer";
@@ -77,10 +80,28 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       img.src = r.image;
       picture.prepend(img);
     }
-    const about = [r.series || r.by, r.live ? T("Live", "ライブ") : day(r.published), r.duration ? clock(r.duration) : ""];
-    const c = make("div", "card", [picture, make("b", "", [r.title || r.url]), make("span", "", [about.filter(Boolean).join(" ・ ")])], "card");
+    const c = make("div", "card", [picture, make("b", "", [r.title || r.url]), make("span", "", [about.filter(Boolean).join(" ・ ")])], act);
     c.dataset.i = i;
     return c;
+  }
+  function result(r, i) {
+    const about = [r.series || r.by, r.live ? T("Live", "ライブ") : day(r.published), r.duration ? clock(r.duration) : ""];
+    return card("card", i, r, about, [make("em", "", [String(i + 1)])]);
+  }
+  function watched(r, i) {
+    const about = [label(r.service)];
+    const over = [];
+    if (r.finished) about.push(T("Watched", "見終わった"));
+    else if (r.start && r.duration) {
+      const left = Math.ceil((r.duration - r.start) / 60);
+      about.push(T(`${left} min left`, `残り${left}分`));
+    }
+    if (r.finished || (r.start && r.duration)) {
+      const bar = make("i", "");
+      bar.style.width = r.finished ? "100%" : `${(100 * r.start) / r.duration}%`;
+      over.push(bar);
+    }
+    return card("recent", i, r, about, over);
   }
   function drawServices() {
     el.services.replaceChildren(...services.map((name) => {
@@ -89,13 +110,40 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       return chip;
     }));
   }
-  function line(openError) {
-    if (openError || (search && search.error)) return ["error", openError || search.error];
-    if (!search) return ["", ""];
+  /// What was heard, what was searched for it and what was chosen, as far as it got: [class, parts].
+  function line(s) {
+    const words = s.heard || (search && search.heard);
+    const parts = words ? [make("span", "words", [icon("audio-lines"), T(`“${words}”`, `「${words}」`)])] : [];
+    // New words: what they lead to is not known yet.
+    if (s.heard) return ["", parts];
+    const error = s.open_error || (search && search.error);
+    if (error) return ["error", [...parts, make("span", "", [error])]];
+    if (!search) return ["", parts];
     const name = label(search.service);
-    if (search.searching) return ["busy", T(`Searching ${name}`, `${name}で検索しています`)];
+    if (search.searching) return ["busy", [...parts, make("span", "doing", [T(`Searching ${name}`, `${name}で検索しています`)])]];
     const n = search.total ?? search.results.length;
-    return ["", T(`${name}, ${n} results`, `${name}で検索、${n}件`)];
+    parts.push(make("span", "", [T(`${name}, ${n} results`, `${name}で検索、${n}件`)]));
+    const chosen = s.service ? search.results.findIndex((r) => r.url === s.opened) + 1 : 0;
+    if (chosen) parts.push(make("b", "", [T(`Playing ${chosen}`, `${chosen}番を再生中`)]));
+    return ["", parts];
+  }
+  /// The results and what was watched share the page: one row of the latter below the former, until
+  /// the results are scrolled.
+  function arrange() {
+    const results = !!search && search.results.length > 0;
+    el.heading.hidden = !results;
+    el.cards.hidden = !search;
+    el.watched.hidden = el.recent.hidden = recent.length === 0 || (!!search && deep);
+    el.recent.classList.toggle("row", !!search);
+  }
+  /// Fills `list` with cards unless they are there already.
+  function fill(list, items, make) {
+    const which = JSON.stringify(items);
+    if (list.dataset.drawn === which) return;
+    list.dataset.drawn = which;
+    const at = list.scrollTop;
+    list.replaceChildren(...items.map(make));
+    list.scrollTop = at;
   }
   /// The server's state.
   function state(s) {
@@ -103,6 +151,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     show();
     fullscreenFace(el.fullscreen, s.window.fullscreen);
     search = s.search;
+    recent = s.recent || [];
     const known = Object.keys(SERVICES);
     const place = (name) => (known.includes(name) ? known.indexOf(name) : known.length);
     services = [...s.services].sort((a, b) => place(a) - place(b));
@@ -113,25 +162,21 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       service = search.service;
       el.input.value = search.query;
       el.cards.scrollTop = 0;
+      deep = false;
     }
     if (!services.includes(service)) service = services[0] ?? null;
     drawServices();
-    // Without a search it is told in the middle, where nothing else is.
-    el.empty.hidden = !!search;
+    // Told in the middle when nothing else is there.
+    el.empty.hidden = !!search || recent.length > 0;
     el.title.hidden = !empty;
     el.error.textContent = s.open_error || "";
-    const [cls, words] = search ? line(s.open_error) : ["", ""];
+    const [cls, parts] = line(el.empty.hidden ? s : { ...s, open_error: null });
     el.line.className = `line ${cls}`;
-    el.line.textContent = words;
+    el.line.replaceChildren(...parts.flatMap((p, i) => (i ? [icon("chevron-right"), p] : [p])));
+    arrange();
+    fill(el.recent, recent, watched);
     const results = search ? search.results : [];
-    el.heading.hidden = results.length === 0;
-    const which = JSON.stringify(results.map((r) => r.url));
-    if (which !== drawn) {
-      drawn = which;
-      const at = el.cards.scrollTop;
-      el.cards.replaceChildren(...results.map(card));
-      el.cards.scrollTop = at;
-    }
+    fill(el.cards, results, result);
     results.forEach((r, i) => el.cards.children[i].classList.toggle("now", !!s.service && r.url === s.opened));
   }
 
@@ -157,6 +202,11 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       case "stop": send({ cmd: "stop" }); break;
       case "fullscreen": send({ cmd: "window", opts: { fullscreen: "toggle" } }); break;
       case "card": send({ cmd: "open", url: search.results[target.dataset.i].url, start: null, subtitles: null }); break;
+      case "recent": {
+        const { url, start = null } = recent[target.dataset.i];
+        send({ cmd: "open", url, start, subtitles: null });
+        break;
+      }
       case "service":
         service = target.dataset.name;
         drawServices();
@@ -196,8 +246,12 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   function handle(e) {
     if (e.type === "pointermove") root.hover(e);
     else if (e.type === "wheel") {
-      const unit = [1, 40, el.cards.clientHeight][e.deltaMode] || 1;
-      el.cards.scrollTop += e.deltaY * unit;
+      const list = search ? el.cards : el.recent;
+      if (search && !deep && e.deltaY > 0 && list.scrollHeight > list.clientHeight) deep = true;
+      if (deep && e.deltaY < 0 && list.scrollTop === 0) deep = false;
+      arrange();
+      const unit = [1, 40, list.clientHeight][e.deltaMode] || 1;
+      list.scrollTop += e.deltaY * unit;
       root.hover(e);
       more();
     } else if (e.type === "pointerdown" && e.button === 0 && !loading()) {
@@ -214,11 +268,12 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       show();
     }).observe(document, { childList: true });
   }
-  /// Middle of a control, for the tests: a name of `el`, "card 2" or "service youtube".
+  /// Middle of a control, for the tests: a name of `el`, "card 2", "recent 1" or "service youtube".
   function where(name) {
     if (!on) return null;
     const [what, which] = name.split(" ");
     if (what === "card") return middle(el.cards.children[which - 1]);
+    if (what === "recent" && which) return middle(el.recent.children[which - 1]);
     if (what === "service") return middle([...el.services.children].find((c) => c.dataset.name === which));
     return el[name].childNodes.length ? middle(el[name]) : null;
   }

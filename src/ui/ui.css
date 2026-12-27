@@ -15,17 +15,26 @@
 .field input::selection { background: #ffffff4d; }
 .line { display: flex; align-items: center; gap: 1.2vh; min-height: 1.35em; margin: 2vh 0 0 1vh; color: var(--dim); }
 .line.error { color: #ff9a8f; }
-.line.busy::before { content: ""; width: 2.2vh; height: 2.2vh; border-radius: 50%; border: .3vh solid var(--line); border-top-color: #fff; animation: spin 1s linear infinite; }
+.line svg { flex: none; width: 2.2vh; height: 2.2vh; }
+.line span, .line b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line b { color: #fff; font-weight: 600; }
+.words { display: flex; align-items: center; gap: 1.2vh; }
+.line.busy .doing::before { content: ""; width: 2.2vh; height: 2.2vh; border-radius: 50%; border: .3vh solid var(--line); border-top-color: #fff; animation: spin 1s linear infinite; display: inline-block; vertical-align: -.3vh; margin-right: 1.2vh; box-sizing: border-box; }
 @keyframes spin { to { transform: rotate(1turn); } }
 h3 { margin: 2vh 0 .4vh; font-size: var(--m); font-weight: 600; }
 /* The padding leaves room for the outline of a card. */
 .cards { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-content: start; gap: 2.4vh; padding: 1vh; margin: 0 -1vh; }
+/* One row, as high as it is, with the first five. */
+.cards.row { flex: none; }
+.cards.row .card:nth-child(n + 6) { display: none; }
 .card { cursor: pointer; }
 .card b, .card span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card b { margin-top: 1vh; font-weight: 600; }
 .card span { font-size: var(--s); color: var(--dim); min-height: 1.35em; }
 .picture { position: relative; aspect-ratio: 16/9; border-radius: 1.4vh; background: #ffffff1a; }
 .picture img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
+.picture i { position: absolute; left: 0; bottom: 0; height: .7vh; background: var(--accent); }
+.picture:has(i) { overflow: hidden; }
 .picture em { position: absolute; left: 1vh; top: 1vh; padding: .2vh 1.2vh; border-radius: .9vh; background: #000000b8; font-size: var(--l); font-style: normal; font-weight: 600; }
 .card.over .picture { outline: .3vh solid var(--dim); outline-offset: .3vh; }
 .card.now .picture { outline: .5vh solid var(--accent); outline-offset: .4vh; }

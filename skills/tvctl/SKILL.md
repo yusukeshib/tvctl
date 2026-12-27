@@ -49,6 +49,7 @@ tvctl open '<URL>'          # plays it fullscreen; prints {"service", "player", 
 tvctl status                # state, title, current_time/duration (seconds), window
 tvctl home on               # shows the home over what plays, which goes on; `home off` goes back
 tvctl stop                  # ends playback, shows the home
+tvctl recent                # what was watched, newest first; go on with `open <url> --start <start>`
 ```
 
 There is one player window, open as long as the server runs; it shows the home while nothing plays. The URL
