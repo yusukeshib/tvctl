@@ -225,9 +225,10 @@ enum Cmd {
     /// (with its logins); the player is not touched.
     Search {
         /// Plugin name, e.g. youtube or spotify.
-        service: String,
+        #[arg(required_unless_present = "clear")]
+        service: Option<String>,
         /// What to search for.
-        #[arg(required = true, num_args = 1..)]
+        #[arg(required_unless_present = "clear", num_args = 1..)]
         query: Vec<String>,
         /// Only results of this kind.
         #[arg(long)]
@@ -241,6 +242,9 @@ enum Cmd {
         /// Maximum number of results.
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// Take the last search and its results off the home instead.
+        #[arg(long, exclusive = true)]
+        clear: bool,
     },
     /// Log in to a service in tvctl's Chrome profile.
     Auth {
@@ -653,6 +657,7 @@ fn plan(cmd: Cmd) -> Result<Plan> {
                 subtitles,
             }
         }
+        Cmd::Search { clear: true, .. } => Request::SearchClear,
         Cmd::Search {
             service,
             query,
@@ -660,8 +665,9 @@ fn plan(cmd: Cmd) -> Result<Plan> {
             site,
             sort,
             limit,
+            clear: false,
         } => Request::Search {
-            service,
+            service: service.expect("required by clap"),
             query: query.join(" "),
             kind,
             site,
@@ -875,6 +881,19 @@ mod tests {
 
     /// What the controls on screen send (`ui/`) is what a command line sends.
     #[test]
+    fn search_is_for_something_or_cleared() {
+        for wrong in [
+            vec!["search"],
+            vec!["search", "youtube"],
+            vec!["search", "youtube", "x", "--clear"],
+            vec!["search", "--clear", "--limit", "5"],
+        ] {
+            let args = std::iter::once("tvctl").chain(wrong.iter().copied());
+            assert!(Cli::try_parse_from(args).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
     fn controls_on_screen_are_commands() {
         let window =
             json!({ "size": null, "position": null, "layout": null, "fullscreen": "toggle" });
@@ -919,6 +938,7 @@ mod tests {
                 vec!["fullscreen"],
                 json!({ "cmd": "window", "opts": window }),
             ),
+            (vec!["search", "--clear"], json!({ "cmd": "search_clear" })),
             (
                 vec!["search", "tver", "VIVANT", "--limit", "30"],
                 json!({ "cmd": "search", "service": "tver", "query": "VIVANT",

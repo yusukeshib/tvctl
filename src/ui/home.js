@@ -7,6 +7,8 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   // Results asked for at once; scrolling to the end asks for as many more.
   const PAGE = 30;
   const MOST = 200;
+  // Watched items shown, one row; `tvctl recent` has them all.
+  const WATCHED = 5;
   // Cmd with these edits the text; with others it is a command of Chrome's.
   const EDIT_KEYS = ["KeyA", "KeyC", "KeyV", "KeyX", "KeyZ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Backspace"];
   const el = {};
@@ -15,7 +17,6 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   let search = null; // the server's: { service, query, kind, site, sort, limit, results, total?, searching, error? }
   let asked = ""; // which search is on screen
   let recent = []; // watched items, newest first: { url, service, title, image?, position?, duration?, start?, finished }
-  let deep = false; // scrolled into the results: they have the whole page
   let services = []; // { name, options: [{ name, default, values }] }
   let service = null; // the name of the marked one
   let picked = {}; // its options: { kind?, site?, sort? }, one of them at a time; none is the default
@@ -137,14 +138,12 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     if (chosen) parts.push(make("b", "", [T(`Playing ${chosen}`, `${chosen}番を再生中`)]));
     return ["", parts];
   }
-  /// The results and what was watched share the page: one row of the latter below the former, until
-  /// the results are scrolled.
+  /// A search has the page to itself; without one there is a row of what was watched.
   function arrange() {
     const results = !!search && search.results.length > 0;
     el.heading.hidden = !results;
     el.cards.hidden = !search;
-    el.watched.hidden = el.recent.hidden = recent.length === 0 || (!!search && deep);
-    el.recent.classList.toggle("single", !!search);
+    el.watched.hidden = el.recent.hidden = recent.length === 0 || !!search;
   }
   /// Fills `list` with cards unless they are there already.
   function fill(list, items, make) {
@@ -161,7 +160,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     show();
     fullscreenFace(el.fullscreen, s.window.fullscreen);
     search = s.search;
-    recent = s.recent || [];
+    recent = (s.recent || []).slice(0, WATCHED);
     const known = Object.keys(SERVICES);
     const place = (name) => (known.includes(name) ? known.indexOf(name) : known.length);
     services = [...s.services].sort((a, b) => place(a.name) - place(b.name));
@@ -169,11 +168,12 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     // What the user is typing stays, unless something else was searched meanwhile.
     if (now !== asked) {
       asked = now;
-      service = search.service;
-      picked = { kind: search.kind, site: search.site, sort: search.sort };
-      el.input.value = search.query;
+      if (search) {
+        service = search.service;
+        picked = { kind: search.kind, site: search.site, sort: search.sort };
+      }
+      el.input.value = search ? search.query : "";
       el.cards.scrollTop = 0;
-      deep = false;
     }
     if (!services.some((s) => s.name === service)) {
       service = services[0] ? services[0].name : null;
@@ -243,7 +243,10 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     if (e.type.startsWith("key") || e.type === "beforeinput") {
       if (!focused()) return false;
       if (e.type !== "keydown" || e.isComposing || e.keyCode === 229) return true;
-      if (e.key === "Enter") findTyped();
+      if (e.key === "Enter") {
+        if (el.input.value.trim()) findTyped();
+        else send({ cmd: "search_clear" });
+      }
       if (e.key === "Escape") el.input.blur();
       if (["Enter", "Escape", "Tab"].includes(e.key) || /^F\d/.test(e.key)) return false;
       return !e.metaKey || EDIT_KEYS.includes(e.code);
@@ -266,12 +269,8 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   function handle(e) {
     if (e.type === "pointermove") root.hover(e);
     else if (e.type === "wheel") {
-      const list = search ? el.cards : el.recent;
-      if (search && !deep && e.deltaY > 0 && list.scrollHeight > list.clientHeight) deep = true;
-      if (deep && e.deltaY < 0 && list.scrollTop === 0) deep = false;
-      arrange();
-      const unit = [1, 40, list.clientHeight][e.deltaMode] || 1;
-      list.scrollTop += e.deltaY * unit;
+      const unit = [1, 40, el.cards.clientHeight][e.deltaMode] || 1;
+      el.cards.scrollTop += e.deltaY * unit;
       root.hover(e);
       more();
     } else if (e.type === "pointerdown" && e.button === 0 && !loading()) {

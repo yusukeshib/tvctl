@@ -45,6 +45,7 @@ pub fn parse(payload: &str) -> Result<Command, String> {
             | Command::Window { .. }
             | Command::Home { .. }
             | Command::Search { .. }
+            | Command::SearchClear
             | Command::Open { .. }
             | Command::Stop),
         ) => Ok(c),

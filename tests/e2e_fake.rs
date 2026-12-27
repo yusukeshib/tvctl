@@ -1281,6 +1281,27 @@ fn search_on_the_home() {
     eventually("the mark back", wait, || {
         place(&env, "__tvctlHome", "picked relevance").is_some()
     });
+    // Enter in the emptied field takes the search away; so does the command line.
+    press("field");
+    let delete = json!({ "type": "keyDown", "code": "Backspace", "key": "Backspace",
+                         "windowsVirtualKeyCode": 8, "commands": ["deleteBackward"] });
+    env.ok(&["__cdp", "Input.dispatchKeyEvent", &delete.to_string()]);
+    assert!(!status()["search"].is_null(), "only Enter does it");
+    key(&env, "Enter", "Enter");
+    eventually("no search", wait, || status()["search"].is_null());
+    eventually("no results", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_none()
+    });
+    assert_eq!(status()["home"], true);
+    env.ok(&["search", "fake", "again"]);
+    eventually("results again", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_some()
+    });
+    env.ok(&["search", "--clear"]);
+    assert!(status()["search"].is_null());
+    eventually("no results again", wait, || {
+        place(&env, "__tvctlHome", "card 1").is_none()
+    });
     // What has no search changes nothing on screen.
     env.ok(&["home", "off"]);
     assert!(
@@ -1336,8 +1357,19 @@ fn recently_watched_and_heard() {
     assert_eq!(list[0]["start"], 300.0);
     assert_eq!(list[1]["finished"], true);
     assert!(list[1].get("start").is_none());
-    eventually("the watched items", wait, || seen("recent 11"));
+    eventually("one row of the watched items", wait, || {
+        seen("recent 5") && !seen("recent 6")
+    });
     shot("recent.png");
+    // It goes on where it was left.
+    press("recent 1");
+    eventually("the item", wait, || {
+        let v = env.ok(&["status"]);
+        v["home"] == false && v["player"]["state"] == "playing"
+    });
+    let v = env.ok(&["status"]);
+    assert_eq!(v["player"]["opened"]["start"], 300.0);
+    env.ok(&["stop"]);
 
     // What was heard is told until a search takes it.
     assert!(env.ok(&["status"])["heard"].is_null());
@@ -1347,44 +1379,13 @@ fn recently_watched_and_heard() {
     let v = env.ok(&["status"]);
     assert!(v["heard"].is_null());
     assert_eq!(v["search"]["heard"], "ニュース 流して");
-    eventually("one row of the watched items", wait, || {
-        seen("card 10") && seen("recent 5") && !seen("recent 6")
+    eventually("the results alone", wait, || {
+        seen("card 10") && !seen("recent 1")
     });
     shot("heard.png");
-    // The two rows have the same columns.
-    let at = |name: &str| place(&env, "__tvctlHome", name).unwrap();
-    for column in [1, 5] {
-        let (above, below) = (
-            at(&format!("card {column}")),
-            at(&format!("recent {column}")),
-        );
-        assert!((above.0 - below.0).abs() < 2.0, "{above:?} {below:?}");
-        assert!(above.1 < below.1, "{above:?} {below:?}");
-    }
-    // Scrolled, the results have the page; at the top again the row is back.
-    let (x, y) = place(&env, "__tvctlHome", "card 1").unwrap();
-    let wheel = |by: i32| {
-        let wheel = json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": by });
-        env.ok(&["__cdp", "Input.dispatchMouseEvent", &wheel.to_string()]);
-    };
-    wheel(100);
-    eventually("the results alone", wait, || !seen("recent 1"));
-    eventually("the row again", wait, || {
-        wheel(-5000);
-        seen("recent 1")
-    });
-
-    // It goes on where it was left, and is not offered while it plays.
-    press("recent 1");
-    eventually("the item", wait, || {
-        let v = env.ok(&["status"]);
-        v["home"] == false && v["player"]["state"] == "playing"
-    });
-    let v = env.ok(&["status"]);
-    assert_eq!(v["player"]["opened"]["start"], 300.0);
-    env.ok(&["home", "on"]);
-    eventually("the others", wait, || {
-        seen("recent 1") && !seen("recent 11")
+    env.ok(&["search", "--clear"]);
+    eventually("the watched items again", wait, || {
+        seen("recent 1") && !seen("card 1")
     });
 
     // Watched for the rest of its minute, it comes first.
