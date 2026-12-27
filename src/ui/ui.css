@@ -25,8 +25,8 @@ h3 { margin: 2vh 0 .4vh; font-size: var(--m); font-weight: 600; }
 /* The padding leaves room for the outline of a card. */
 .cards { flex: 1; min-height: 0; overflow: hidden; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-content: start; gap: 2.4vh; padding: 1vh; margin: 0 -1vh; }
 /* One row, as high as it is, with the first five. */
-.cards.row { flex: none; }
-.cards.row .card:nth-child(n + 6) { display: none; }
+.cards.single { flex: none; }
+.cards.single .card:nth-child(n + 6) { display: none; }
 .card { cursor: pointer; }
 .card b, .card span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card b { margin-top: 1vh; font-weight: 600; }

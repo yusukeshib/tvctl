@@ -134,7 +134,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     el.heading.hidden = !results;
     el.cards.hidden = !search;
     el.watched.hidden = el.recent.hidden = recent.length === 0 || (!!search && deep);
-    el.recent.classList.toggle("row", !!search);
+    el.recent.classList.toggle("single", !!search);
   }
   /// Fills `list` with cards unless they are there already.
   function fill(list, items, make) {

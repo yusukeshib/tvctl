@@ -1282,6 +1282,16 @@ fn recently_watched_and_heard() {
         seen("card 10") && seen("recent 5") && !seen("recent 6")
     });
     shot("heard.png");
+    // The two rows have the same columns.
+    let at = |name: &str| place(&env, "__tvctlHome", name).unwrap();
+    for column in [1, 5] {
+        let (above, below) = (
+            at(&format!("card {column}")),
+            at(&format!("recent {column}")),
+        );
+        assert!((above.0 - below.0).abs() < 2.0, "{above:?} {below:?}");
+        assert!(above.1 < below.1, "{above:?} {below:?}");
+    }
     // Scrolled, the results have the page; at the top again the row is back.
     let (x, y) = place(&env, "__tvctlHome", "card 1").unwrap();
     let wheel = |by: i32| {
