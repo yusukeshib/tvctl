@@ -310,7 +310,6 @@ impl Router {
             }
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
             Request::Cdp { method, params } => self.chrome.cdp(&method, params).map_err(err),
-            Request::Unlock { on } => self.chrome.unlock(on).map_err(err),
             Request::Eval { script } => self.chrome.eval(&script).map_err(err),
             Request::AuthLogin { service, site } => {
                 let plugin = self.auth_plugin(&service)?;

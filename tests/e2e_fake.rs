@@ -245,7 +245,7 @@ fn open_errors() {
         open(&env, "/video/1", &[]);
     }
     env.ok(&["stop"]);
-    for cmd in [vec!["play"], vec!["seek", "10"], vec!["unlock"]] {
+    for cmd in [vec!["play"], vec!["seek", "10"]] {
         let e = env.err(&cmd);
         assert!(e.contains("nothing is playing"), "{cmd:?}: {e}");
     }
@@ -903,17 +903,21 @@ fn input_control() {
     assert_eq!(status("state"), "paused");
     assert_eq!(seen(), json!([]));
 
-    // Unlocked, the site gets the input, tvctl does not; also after a reload.
-    env.ok(&["play"]);
-    env.ok(&["unlock"]);
-    key(&env, "Space", " ");
-    assert_eq!(seen(), json!(["keydown", "keyup"]));
-    assert_eq!(status("state"), "playing");
-    env.ok(&["lock"]);
+    // Also after a reload.
+    env.ok(&["__eval", "location.reload()"]);
+    eventually("the reloaded page", Duration::from_secs(10), || {
+        env.ok(&[
+            "__eval",
+            "!window.seen && document.readyState === 'complete'",
+        ]) == true
+    });
+    env.ok(&[
+        "__eval",
+        "window.seen = []; for (const t of ['keydown', 'click']) window.addEventListener(t, (e) => window.seen.push(t), true); 1",
+    ]);
     key(&env, "Space", " ");
     click(&env, 1);
-    becomes("state", json!("paused"));
-    assert_eq!(seen(), json!(["keydown", "keyup"]));
+    assert_eq!(seen(), json!([]));
 }
 
 /// The control bar: shown by the mouse, runs every kind of action.

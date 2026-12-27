@@ -15,7 +15,6 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   ];
   // Only the user can skip an ad: sites refuse scripted clicks.
   const SKIP_AD = "[class*='skip-ad'], [class*='ad-skip']";
-  let unlockedUntil = __TVCTL_UNLOCKED_UNTIL__;
   let pressed = false;
   const bar = globalThis.__tvctlBar;
   const home = globalThis.__tvctlHome;
@@ -65,7 +64,7 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
 
   function take(e) {
     // Scripted events come from the plugins' adapters (and the site itself).
-    if (!e.isTrusted || Date.now() < unlockedUntil) return;
+    if (!e.isTrusted) return;
     if (e.target instanceof Element && e.target.closest(SKIP_AD)) return;
     e.stopImmediatePropagation();
     if (home && home.typing(e)) return;
@@ -82,5 +81,5 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     }, true);
   }
   for (const type of TYPES) window.addEventListener(type, take, { capture: true, passive: false });
-  return { state, answer: bar.answer, unlock(until) { unlockedUntil = until; } };
+  return { state, answer: bar.answer };
 })();

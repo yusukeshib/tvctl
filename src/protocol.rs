@@ -42,10 +42,6 @@ pub enum Request {
         method: String,
         params: serde_json::Value,
     },
-    /// Let mouse and keyboard input through to the site for a while, or stop.
-    Unlock {
-        on: bool,
-    },
     /// Save a PNG of the player window's content to `path` (absolute).
     Screenshot {
         path: String,

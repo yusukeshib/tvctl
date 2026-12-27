@@ -113,8 +113,8 @@ that screen region. `tvctl <command> --help` describes every argument.
   is true; screenshots are black). Playing, any player command except `status`, or the user
   moving the mouse over the window brings the picture back.
 - The site gets no mouse or keyboard input (tvctl shows
-  its own control bar when the mouse moves; keys do nothing). When the user must answer something on the page, run `tvctl unlock`
-  (5 minutes; `tvctl lock` ends it).
+  its own control bar when the mouse moves; keys do nothing). When Netflix or YouTube
+  asks "Are you still watching?", it is paused: `tvctl play` goes on.
 - While nothing plays, `player` in `tvctl status` is null and player commands fail
   with `nothing is playing`. A window the user closes comes back with the home.
 - A video cast from the YouTube app plays in the same window; `pause`, `seek`,

@@ -204,8 +204,30 @@ window.__tvctl = (() => {
     try { return window.netflix.reactContext.models.userInfo.data.membershipStatus || null; } catch (_) { return null; }
   }
 
+  // "Who's watching?": the first profile that is not a Kids profile, as in search.js.
+  const PROFILE = '[data-uia^="profile-selector+tile"], [data-uia="profile-link"]';
+  const profileGate = () => document.querySelector(`[data-uia="profile-gate-screen"], ${PROFILE}`);
+  async function pickProfile() {
+    await sleep(500);
+    const profiles = [...document.querySelectorAll(PROFILE)];
+    const pick = profiles.find((p) => !/kids|キッズ/i.test(p.textContent)) ?? profiles[0];
+    // Asked again right after a pick, e.g. for the profile's PIN.
+    const again = Date.now() - Number(sessionStorage.getItem("__tvctl_profile") || 0) < 60000;
+    if (!pick || again) throw new Error("Netflix asks to pick a profile, and tvctl could not");
+    sessionStorage.setItem("__tvctl_profile", String(Date.now()));
+    pick.click();
+    await sleep(2500);
+  }
+
+  // "Are you still watching?" is over the paused player.
+  function stillWatching() {
+    const button = document.querySelector("[data-uia='interrupt-autoplay-continue']");
+    if (button) button.click();
+  }
+
   async function open(a) {
     const { id, start } = parseUrl(a.url);
+    const watch = { navigate: `https://www.netflix.com/watch/${id}` };
     // Logged out, /watch redirects to a public title page with a trailer.
     await waitFor(() => membership(), 5000);
     if (membership() === "ANONYMOUS") {
@@ -213,11 +235,17 @@ window.__tvctl = (() => {
     }
     // A /title/ (show or movie) id plays like the page's Play button; Netflix
     // then redirects /watch/<show id> to the episode, so any watch page is final.
-    if (!location.pathname.startsWith("/watch/")) {
-      return { navigate: `https://www.netflix.com/watch/${id}` };
+    if (profileGate()) {
+      await pickProfile();
+      return watch;
     }
+    if (!location.pathname.startsWith("/watch/")) return watch;
     const failed = () => playerError(session());
-    const ready = await waitFor(() => failed() || isLoaded(session()), 30000);
+    const ready = await waitFor(() => failed() || isLoaded(session()) || profileGate(), 30000);
+    if (!isLoaded(session()) && profileGate()) {
+      await pickProfile();
+      return watch;
+    }
     if (failed()) throw new Error("Netflix: " + failed());
     if (!ready) throw new Error("Netflix player did not load (are you logged in? `tvctl auth login netflix`)");
     let s = session();
@@ -369,10 +397,10 @@ window.__tvctl = (() => {
     const s = requirePlayer();
     const p = s.player;
     switch (a.action) {
-      case "play": p.play(); return settle("playing");
+      case "play": stillWatching(); p.play(); return settle("playing");
       case "pause": p.pause(); return settle("paused");
       case "toggle":
-        if (p.isPaused()) { p.play(); return settle("playing"); }
+        if (p.isPaused()) { stillWatching(); p.play(); return settle("playing"); }
         p.pause();
         return settle("paused");
       case "next": return next();
