@@ -886,15 +886,26 @@ impl Router {
 
     fn proxy_status(&self) -> Value {
         let config = self.proxy.lock().unwrap().clone();
+        // Before the proxies are tried: a tunnel that comes up in between is
+        // told as starting, not as running and refusing connections.
+        let mut tunnels: BTreeMap<String, Value> = BTreeMap::new();
+        for (region, t) in &*self.tunnels.lock().unwrap() {
+            let (state, mut tunnel) = match &t.state {
+                TunnelState::Running(t) => ("running", t.status()),
+                TunnelState::Starting => ("starting", json!({ "error": STARTING })),
+                TunnelState::Failed(e) => ("failed", json!({ "error": e })),
+            };
+            tunnel["state"] = json!(state);
+            tunnels.insert(region.clone(), tunnel);
+        }
         let mut v = proxy::status(self.registry.plugins(), &config);
         v["server_running"] = json!(true);
-        let tunnels = self.tunnels.lock().unwrap();
         for (region, p) in &config.regions {
             if p.wireguard().is_none() {
                 continue;
             }
             let r = &mut v["regions"][region];
-            let Some(t) = tunnels.get(region) else {
+            let Some(tunnel) = tunnels.remove(region) else {
                 // Not an error: it starts when a service that needs it is used.
                 if let Some(o) = r.as_object_mut() {
                     o.remove("error");
@@ -906,16 +917,6 @@ impl Router {
                 });
                 continue;
             };
-            let mut tunnel = match &t.state {
-                TunnelState::Running(t) => t.status(),
-                TunnelState::Starting => json!({ "error": STARTING }),
-                TunnelState::Failed(e) => json!({ "error": e }),
-            };
-            tunnel["state"] = json!(match &t.state {
-                TunnelState::Running(_) => "running",
-                TunnelState::Starting => "starting",
-                TunnelState::Failed(_) => "failed",
-            });
             if let Some(e) = tunnel["error"].as_str() {
                 r["reachable"] = json!(false);
                 r["error"] = json!(e);
