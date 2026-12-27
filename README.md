@@ -65,9 +65,7 @@ cloud sandboxes cannot show anything on your screen.
 
 ```sh
 tvctl server up                      # start the background server once
-tvctl open https://youtu.be/jNQXAC9IVRw   # fullscreen by default
-tvctl open https://youtu.be/jNQXAC9IVRw --windowed
-tvctl open https://youtu.be/jNQXAC9IVRw --layout bottom-right --size 640x360
+tvctl open https://youtu.be/jNQXAC9IVRw   # --start 1:30, --subtitles ja
 # => {"service": "youtube", "player": {...}, "window": {...}}
 
 tvctl status
@@ -87,7 +85,7 @@ tvctl window --layout bottom-right --size 480x270   # anchored to a corner
 tvctl window --size 1280x720 --position 100,50
 tvctl fullscreen                     # toggle (or on/off)
 tvctl screenshot shot.png            # PNG of the player window, even when covered
-tvctl close
+tvctl stop                           # ends playback, closes the window
 
 tvctl search youtube 日本 ニュース ライブ          # => {"results": [{"kind", "title", "url", ...}]}
 tvctl search spotify 宇多田ヒカル --kind track --limit 5
@@ -120,11 +118,12 @@ tvctl proxy status / tvctl proxy remove jp
 ```
 
 There is one player window. `open` opens it if there is none; otherwise the URL
-replaces what it shows. `open` makes the window fullscreen unless `--windowed`,
-`--size`, `--position` or `--layout` is given; leaving fullscreen returns it to
-its place and size. Player commands take no id: they act on that
-window. With no window open they fail (`no player is open`). After `close`, the
-next window opens where the last one was.
+replaces what it shows. `open` leaves the window as it is: `tvctl fullscreen` and
+`tvctl window` change that, also for the next window and after a restart (the
+first window is fullscreen). Player commands take no id: they act on that
+window. With no window open they fail (`no player is open`). `fullscreen on` and
+`off` then set how the next window opens. After `stop`, it opens where the last
+one was.
 
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`
@@ -362,7 +361,7 @@ next `open`. Login windows are not affected.
 In fullscreen, the mouse cursor hides after 10 seconds without movement.
 Moving the mouse shows it again; leaving fullscreen restores the normal cursor.
 macOS hides it only while the player's Chrome is the active app, so `open`,
-`fullscreen` and `window --fullscreen` activate it.
+and `fullscreen` activate it.
 
 A player that has been paused or has ended for 60 seconds turns black (the
 whole window content). Moving the mouse over the window, clicking, scrolling or

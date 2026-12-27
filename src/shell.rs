@@ -99,16 +99,12 @@ mod tests {
         assert_eq!(candidates(&["tvctl", "cast", "c"]), ["code"]);
         assert!(
             candidates(&["tvctl", "open", "https://youtu.be/x", "--"])
-                .contains(&"--fullscreen".to_owned())
+                .contains(&"--start".to_owned())
         );
         assert!(!root.contains(&"list".to_owned()));
         assert_eq!(
             candidates(&["tvctl", "window", "--layout", "bottom-r"]),
             ["bottom-right"]
-        );
-        assert_eq!(
-            candidates(&["tvctl", "window", "--fullscreen=of"]),
-            ["--fullscreen=off"]
         );
         assert_eq!(candidates(&["tvctl", "fullscreen", "of"]), ["off"]);
     }

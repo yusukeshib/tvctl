@@ -57,8 +57,8 @@ if (!window.__tvctl) window.__tvctl = (() => {
         }
         if (target.searchParams.has("slow")) await new Promise((r) => setTimeout(r, 3000));
         if (target.searchParams.has("fail")) throw new Error("fake open failure");
-        s.opened = { url: a.url, start: a.start, paused: a.paused, subtitles: a.subtitles };
-        s.state = a.paused ? "paused" : "playing";
+        s.opened = { url: a.url, start: a.start, subtitles: a.subtitles };
+        s.state = "playing";
         s.current_time = a.start || 0;
         s.subtitles = a.subtitles || null;
         return status();

@@ -47,13 +47,12 @@ the supported ones.
 ```sh
 tvctl open '<URL>'          # plays it fullscreen; prints {"service", "player", "window"}
 tvctl status                # state, title, current_time/duration (seconds), window
-tvctl close                 # closes the window
+tvctl stop                  # ends playback, closes the window
 ```
 
 There is one player window. `open` opens it if there is none; otherwise the URL
-replaces what it shows. `open` makes the window fullscreen unless `--windowed`,
-`--size`, `--position` or `--layout` is given (leaving fullscreen returns it to
-its place and size). Player commands take no id; they act on that window.
+replaces what it shows. `open` leaves the window as it is, fullscreen or not; change
+that with `tvctl fullscreen` or `tvctl window`. Player commands take no id; they act on that window.
 To find something to play, use `tvctl search` where the service has it (not a
 browser); it does not touch the player. Search for the title alone,
 without words such as "latest" or a date. Results are in the service's own order
@@ -94,8 +93,7 @@ Quote URLs (`'...'`): `?` and `&` break in shells such as zsh.
 | Fullscreen | `tvctl fullscreen` (toggle) or `on` / `off` |
 | See the window | `tvctl screenshot /tmp/shot.png`, then view the PNG |
 
-`open` accepts the same options up front, e.g.
-`tvctl open '<URL>' --layout center --size 1280x720 --subtitles ja --start 1:00 --paused`.
+`open` takes only `--start 1:00` and `--subtitles ja`; to load without playing, `pause` after it.
 `--size` is the video area in logical pixels; a layout without `--size` fills
 that screen region. `tvctl <command> --help` describes every argument.
 

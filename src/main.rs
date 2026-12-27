@@ -44,7 +44,7 @@ Workflow:
   1. `tvctl open <URL>` plays the URL in the player window. There is one player
      window: it opens if there is none; otherwise the URL replaces what it shows.
   2. Control it with `tvctl <command> ...` (no id: commands act on the player).
-  3. `tvctl close` closes the window.
+  3. `tvctl stop` ends playback and closes the window.
   Player and auth commands need the background server: start it once with
   `tvctl server up` and stop it with `tvctl server down`. Nothing else starts
   or stops it; commands that need it fail while it is not running.
@@ -76,7 +76,7 @@ Errors:
 
 Examples:
   tvctl open 'https://www.youtube.com/watch?v=iG9CE55wbtY' --subtitles ja
-  tvctl open 'https://youtu.be/jNQXAC9IVRw' --layout bottom-right --size 480x270
+  tvctl window --layout bottom-right --size 480x270   # small, in a corner
   tvctl open 'https://open.spotify.com/album/5Z9iiGl2FcIfa3BMiv6OIw'
   tvctl open 'https://www.netflix.com/watch/81716297' --subtitles ja
   tvctl open 'https://www.amazon.com/gp/video/detail/B0GHXVBQLM' --subtitles ja
@@ -101,9 +101,8 @@ enum Cmd {
     /// Play a URL in the player window; prints the player's status.
     ///
     /// There is one player window: it opens if there is none, otherwise the URL
-    /// replaces what it shows. The window goes fullscreen unless `--windowed`,
-    /// `--size`, `--position` or `--layout` is given (leaving fullscreen returns
-    /// it to its place and size). The plugin is chosen by the URL's
+    /// replaces what it shows. The window stays as it is, fullscreen or not (see
+    /// `tvctl fullscreen` and `tvctl window`). The plugin is chosen by the URL's
     /// domain (see `tvctl plugins`). Fails unless the background server is
     /// running (`tvctl server up`).
     Open {
@@ -117,23 +116,10 @@ enum Cmd {
         /// Overrides `t=` in the URL.
         #[arg(long, value_name = "TIME")]
         start: Option<String>,
-        /// Load without starting playback.
-        #[arg(long)]
-        paused: bool,
         /// Turn subtitles on in this language (e.g. ja, en); auto-translated if the
         /// video has no track in that language.
         #[arg(long, value_name = "LANG")]
         subtitles: Option<String>,
-        #[command(flatten)]
-        window: GeometryArgs,
-        /// Fullscreen after applying --size, --position or --layout (the window
-        /// returns there when leaving fullscreen). Without them, fullscreen is
-        /// the default.
-        #[arg(long, conflicts_with = "windowed")]
-        fullscreen: bool,
-        /// Show in a window instead of fullscreen (leaves fullscreen if needed).
-        #[arg(long)]
-        windowed: bool,
     },
     /// Show the player's playback and window status.
     Status,
@@ -202,9 +188,6 @@ enum Cmd {
     Window {
         #[command(flatten)]
         geometry: GeometryArgs,
-        /// Fullscreen state.
-        #[arg(long, value_enum)]
-        fullscreen: Option<Switch>,
     },
     /// Turn fullscreen on, off, or toggle it.
     Fullscreen {
@@ -222,8 +205,8 @@ enum Cmd {
     Unlock,
     /// Take mouse and keyboard input again after `unlock`.
     Lock,
-    /// Close the player window.
-    Close,
+    /// End playback and close the player window.
+    Stop,
     /// Search a service (see `tvctl plugins` for which have search) and print
     /// results with URLs for `tvctl open`. Runs in a hidden tab of tvctl's Chrome
     /// (with its logins); the player is not touched.
@@ -643,34 +626,13 @@ fn plan(cmd: Cmd) -> Result<Plan> {
         Cmd::Open {
             url,
             start,
-            paused,
             subtitles,
-            window,
-            fullscreen,
-            windowed,
         } => {
             let start = start.map(|s| timeparse::parse_duration(&s)).transpose()?;
-            let mut window = WindowOpts {
-                size: window.size,
-                position: window.position,
-                layout: window.layout,
-                fullscreen: None,
-            };
-            // Fullscreen by default; window options or --windowed show it in
-            // a window (window options already leave fullscreen).
-            window.fullscreen = if windowed {
-                Some(Switch::Off)
-            } else if fullscreen || !window.changes_geometry() {
-                Some(Switch::On)
-            } else {
-                None
-            };
             Request::Open {
                 url,
                 start,
-                paused,
                 subtitles,
-                window,
             }
         }
         Cmd::Search {
@@ -733,15 +695,12 @@ fn plan(cmd: Cmd) -> Result<Plan> {
             player(PlayerAction::Speed { rate })
         }
         Cmd::Quality { level } => player(PlayerAction::Quality { level }),
-        Cmd::Window {
-            geometry,
-            fullscreen,
-        } => Request::Window {
+        Cmd::Window { geometry } => Request::Window {
             opts: WindowOpts {
                 size: geometry.size,
                 position: geometry.position,
                 layout: geometry.layout,
-                fullscreen,
+                fullscreen: None,
             },
         },
         Cmd::Fullscreen { mode } => Request::Window {
@@ -750,7 +709,7 @@ fn plan(cmd: Cmd) -> Result<Plan> {
                 ..Default::default()
             },
         },
-        Cmd::Close => Request::Close,
+        Cmd::Stop => Request::Stop,
         Cmd::Screenshot { path } => {
             // The server has a different working directory; send an absolute path.
             let path = std::path::absolute(&path)?;
@@ -962,60 +921,28 @@ mod tests {
     fn open() {
         assert_eq!(
             req(&["open", "https://youtu.be/x"]),
-            json!({
-                "cmd": "open", "url": "https://youtu.be/x", "start": null,
-                "paused": false, "subtitles": null,
-                "window": { "size": null, "position": null, "layout": null, "fullscreen": "on" },
-            })
+            json!({ "cmd": "open", "url": "https://youtu.be/x", "start": null, "subtitles": null })
         );
-        let window = |args: &[&str]| {
-            let mut all = vec!["open", "u"];
-            all.extend_from_slice(args);
-            req(&all)["window"].clone()
-        };
-        assert_eq!(window(&["--fullscreen"])["fullscreen"], "on");
-        assert_eq!(window(&["--windowed"])["fullscreen"], "off");
-        // Window options show it in a window unless --fullscreen is given.
-        for opts in [
-            &["--size", "640x360"][..],
+        assert_eq!(
+            req(&["open", "u", "--start", "1:30", "--subtitles", "ja"]),
+            json!({ "cmd": "open", "url": "u", "start": 90.0, "subtitles": "ja" })
+        );
+        // How the window looks has its own commands; `pause` pauses.
+        for gone in [
+            &["--fullscreen"][..],
+            &["--windowed"],
+            &["--paused"],
+            &["--size", "640x360"],
             &["--position", "10,20"],
             &["--layout", "left"],
         ] {
-            assert_eq!(window(opts)["fullscreen"], Value::Null, "{opts:?}");
+            rejects(&[&["open", "u"], gone].concat());
         }
-        assert_eq!(
-            window(&["--layout", "left", "--windowed"])["fullscreen"],
-            "off"
-        );
-        rejects(&["open", "u", "--fullscreen", "--windowed"]);
-        assert_eq!(
-            req(&[
-                "open",
-                "u",
-                "--start",
-                "1:30",
-                "--paused",
-                "--subtitles",
-                "ja",
-                "--size",
-                "640x360",
-                "--position",
-                "10,20",
-                "--layout",
-                "bottom-right",
-                "--fullscreen",
-            ]),
-            json!({
-                "cmd": "open", "url": "u", "start": 90.0, "paused": true, "subtitles": "ja",
-                "window": { "size": [640.0, 360.0], "position": [10.0, 20.0], "layout": "bottom-right",
-                            "fullscreen": "on" },
-            })
-        );
         rejects(&["open"]);
         rejects(&["open", "u", "--start", "abc"]);
-        rejects(&["open", "u", "--size", "640"]);
-        rejects(&["open", "u", "--position", "1x2"]);
-        rejects(&["open", "u", "--layout", "middle"]);
+        rejects(&["window", "--size", "640"]);
+        rejects(&["window", "--position", "1x2"]);
+        rejects(&["window", "--layout", "middle"]);
         // The WebView backend and its options are gone.
         rejects(&["open", "u", "--backend", "chrome"]);
         rejects(&["open", "u", "--on-top"]);
@@ -1127,10 +1054,7 @@ mod tests {
                 json!({ "cmd": "window", "opts": opts(json!({ "layout": l })) })
             );
         }
-        assert_eq!(
-            req(&["window", "--fullscreen", "off"]),
-            json!({ "cmd": "window", "opts": opts(json!({ "fullscreen": "off" })) })
-        );
+        rejects(&["window", "--fullscreen", "off"]);
         assert_eq!(
             req(&["fullscreen"]),
             json!({ "cmd": "window", "opts": opts(json!({ "fullscreen": "toggle" })) })
@@ -1144,9 +1068,10 @@ mod tests {
 
     #[test]
     fn management_commands() {
-        assert_eq!(req(&["close"]), json!({ "cmd": "close" }));
+        assert_eq!(req(&["stop"]), json!({ "cmd": "stop" }));
+        rejects(&["close"]);
         // Commands take no player id, and `list` is gone.
-        rejects(&["close", "4"]);
+        rejects(&["stop", "4"]);
         rejects(&["list"]);
         assert_eq!(
             req(&["auth", "login", "youtube"]),

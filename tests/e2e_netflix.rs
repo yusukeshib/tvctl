@@ -48,16 +48,8 @@ fn no_ad(env: &Env) {
 #[ignore = "needs a Netflix login, network and windows; run with --ignored"]
 fn netflix_controls() {
     let Some(env) = env() else { return };
-    let v = env.ok(&[
-        "open",
-        EPISODE,
-        "--start",
-        "5:00",
-        "--subtitles",
-        "ja",
-        "--layout",
-        "right",
-    ]);
+    env.ok(&["fullscreen", "off"]);
+    let v = env.ok(&["open", EPISODE, "--start", "5:00", "--subtitles", "ja"]);
     assert_eq!(v["service"], "netflix");
     assert_eq!(p(&v, "title"), "Black Mirror");
     assert_eq!(p(&v, "episode")["title"], "Bête Noire");
@@ -140,7 +132,7 @@ fn netflix_controls() {
     assert_eq!(p(&n, "episode")["title"], "Hotel Reverie");
     assert_eq!(p(&n, "video_id"), "81716299");
     env.ok(&["pause"]);
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 /// Logged out (a fresh profile; no login needed), Netflix shows a public title
@@ -196,11 +188,12 @@ fn netflix_urls() {
         true
     );
     // A title page plays like its Play button (an episode of the show).
-    let v = env.ok(&["open", SHOW, "--paused"]);
+    env.ok(&["open", SHOW]);
+    let v = env.ok(&["pause"]);
     assert_eq!(p(&v, "title"), "Black Mirror");
     assert_eq!(p(&v, "state"), "paused");
     assert!(p(&v, "episode")["title"].is_string(), "{v}");
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 /// Results belong to the query: two different queries each find their own title.

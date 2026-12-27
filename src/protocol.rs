@@ -14,9 +14,7 @@ pub enum Request {
     Open {
         url: String,
         start: Option<f64>,
-        paused: bool,
         subtitles: Option<String>,
-        window: WindowOpts,
     },
     Player {
         action: PlayerAction,
@@ -24,7 +22,7 @@ pub enum Request {
     Window {
         opts: WindowOpts,
     },
-    Close,
+    Stop,
     /// Evaluate JavaScript in the player page (plugin development).
     Eval {
         script: String,
@@ -252,7 +250,7 @@ mod tests {
         let reqs = [
             Request::Ping,
             Request::Shutdown,
-            Request::Close,
+            Request::Stop,
             Request::Player {
                 action: PlayerAction::Pause,
             },

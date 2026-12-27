@@ -155,26 +155,29 @@ fn start_site() -> String {
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let head = String::from_utf8_lossy(&buf[..n]);
-            let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
-            let (extra, body) = if path.starts_with("/login") {
-                (
-                    "Set-Cookie: fake_login=1; Path=/; Max-Age=3600\r\n",
-                    "<html><body>logged in<script>setTimeout(() => window.close(), 300)</script></body></html>",
-                )
-            } else {
-                (
-                    "",
-                    "<html><body style=\"background:#a27\"><h1>fake site</h1></body></html>",
-                )
-            };
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(resp.as_bytes());
+            // Chrome also opens connections it does not use yet; they must not block the others.
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]);
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (extra, body) = if path.starts_with("/login") {
+                    (
+                        "Set-Cookie: fake_login=1; Path=/; Max-Age=3600\r\n",
+                        "<html><body>logged in<script>setTimeout(() => window.close(), 300)</script></body></html>",
+                    )
+                } else {
+                    (
+                        "",
+                        "<html><body style=\"background:#a27\"><h1>fake site</h1></body></html>",
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            });
         }
     });
     format!("http://{addr}")

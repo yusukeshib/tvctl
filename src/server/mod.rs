@@ -134,7 +134,6 @@ impl player_host::Host for Router {
             "action": "open",
             "url": url.as_str(),
             "start": start,
-            "paused": false,
             "subtitles": null,
         });
         let window = WindowOpts {
@@ -194,9 +193,7 @@ impl Router {
             Request::Open {
                 url,
                 start,
-                paused,
                 subtitles,
-                window,
             } => {
                 let (plugin, url) = self.registry.for_url(&url).map_err(err)?;
                 if let Some(cmd) = &plugin.manifest.opened_by {
@@ -210,17 +207,18 @@ impl Router {
                     "action": "open",
                     "url": url.as_str(),
                     "start": start,
-                    "paused": paused,
                     "subtitles": subtitles,
                 });
                 self.chrome
-                    .open(plugin, action, &window, None, || self.prepare(plugin))
+                    .open(plugin, action, &WindowOpts::default(), None, || {
+                        self.prepare(plugin)
+                    })
                     .map(|(_, v)| v)
                     .map_err(err)
             }
             Request::Player { action } => self.player(action),
             Request::Window { opts } => self.chrome.window(&opts).map_err(err),
-            Request::Close => self.chrome.close(None).map_err(err),
+            Request::Stop => self.chrome.close(None).map_err(err),
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
             Request::Cdp { method, params } => self.chrome.cdp(&method, params).map_err(err),
             Request::Unlock { on } => self.chrome.unlock(on).map_err(err),

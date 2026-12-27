@@ -278,10 +278,6 @@ window.__tvctl = (() => {
         try { await subtitles(a.subtitles); } catch (e) { warning = "subtitles: " + (e.message || e); }
       }
     }
-    if (a.paused) {
-      c.playback.pause();
-      await waitFor(() => stateOf(c) === "paused", 5000);
-    }
     const s = status();
     return warning ? { ...s, warning } : s;
   }

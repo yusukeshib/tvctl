@@ -79,7 +79,7 @@ fn episode(env: &Env) -> (String, String) {
 fn tver_controls() {
     let Some(env) = env() else { return };
     let (ep, series) = episode(&env);
-    let v = env.ok(&["open", &ep, "--start", "5:00", "--layout", "right"]);
+    let v = env.ok(&["open", &ep, "--start", "5:00"]);
     assert_eq!(v["service"], "tver");
     assert!(p(&v, "title").is_string(), "{v}");
     assert!(p(&v, "series").is_string(), "{v}");
@@ -121,10 +121,9 @@ fn tver_controls() {
     assert!(is_png(&shot));
 
     // A series page plays one of its episodes.
-    let v = env.ok(&["open", &series, "--paused"]);
-    assert_eq!(p(&v, "state"), "paused");
+    let v = env.ok(&["open", &series]);
     assert!(p(&v, "url").as_str().unwrap().contains("/episodes/"), "{v}");
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 
     // Other TVer pages are refused, and the failed open closes its window.
     let e = env.err(&["open", "https://tver.jp/ranking"]);

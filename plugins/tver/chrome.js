@@ -212,7 +212,7 @@ window.__tvctl = (() => {
     if (pageError()) throw new Error("TVer: " + pageError());
     p = player();
     // An ad that starts paused (autoplay held back) is started like content.
-    if (!a.paused && adShowing(p)) {
+    if (adShowing(p)) {
       await waitFor(() => adVideo(), 5000);
       const av = adVideo();
       if (av && av.paused) { try { await av.play(); } catch (_) {} }
@@ -220,10 +220,6 @@ window.__tvctl = (() => {
     if (a.start != null) {
       if (adShowing(p)) defer({ seconds: a.start });
       else await seekTo(p, a.start);
-    }
-    if (a.paused) {
-      p.pause();
-      await waitFor(() => player().paused(), 5000);
     }
     const st = status();
     return a.subtitles ? { ...st, warning: "subtitles: TVer has no subtitle control in tvctl" } : st;
