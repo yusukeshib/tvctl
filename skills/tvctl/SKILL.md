@@ -47,10 +47,10 @@ the supported ones.
 ```sh
 tvctl open '<URL>'          # plays it fullscreen; prints {"service", "player", "window"}
 tvctl status                # state, title, current_time/duration (seconds), window
-tvctl stop                  # ends playback, closes the window
+tvctl stop                  # ends playback, shows the home
 ```
 
-There is one player window. `open` opens it if there is none; otherwise the URL
+There is one player window, open as long as the server runs; it shows the home while nothing plays. The URL
 replaces what it shows. `open` leaves the window as it is, fullscreen or not; change
 that with `tvctl fullscreen` or `tvctl window`. Player commands take no id; they act on that window.
 To find something to play, use `tvctl search` where the service has it (not a
@@ -112,8 +112,8 @@ that screen region. `tvctl <command> --help` describes every argument.
 - The site gets no mouse or keyboard input (tvctl shows
   its own control bar when the mouse moves; keys do nothing). When the user must answer something on the page, run `tvctl unlock`
   (5 minutes; `tvctl lock` ends it).
-- If the user closes the window, player commands fail with `no player is open`;
-  `tvctl open` makes a new window.
+- While nothing plays, `player` in `tvctl status` is null and player commands fail
+  with `nothing is playing`. A window the user closes comes back with the home.
 - A video cast from the YouTube app plays in the same window; `pause`, `seek`,
   `next`/`prev` etc. from the command line show in the app, and `open` replaces it.
 - A screen mirrored with AirPlay plays in the same window (`service` is

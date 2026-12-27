@@ -139,6 +139,7 @@ fn tver_controls() {
 /// keychain), the server runs a tunnel on the saved port, and `remove`
 /// deletes the secret. The server does not answer, so there is no handshake.
 #[test]
+#[ignore = "opens windows; run with --ignored"]
 fn wireguard_import() {
     let env = Env::new();
     let secrets = env.path("secrets");

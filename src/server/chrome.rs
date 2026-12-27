@@ -1,7 +1,9 @@
 //! Chrome backend: plays in one app window of the user's Google Chrome
 //! (dedicated profile, so logins persist and DRM works), driven through the
-//! DevTools Protocol. `open` shows a URL in that window, replacing what it
-//! showed; the window is created when there is none.
+//! DevTools Protocol. The window is there as long as the server runs: it shows
+//! the home (`ui/home.js`) until `open` plays something in it, and again after
+//! `close`. When it goes away (the user closed it, Chrome quit), `keep_window`
+//! makes it again.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -29,11 +31,7 @@ use crate::proxy;
 
 const DEFAULT_SIZE: (f64, f64) = (960.0, 540.0);
 
-/// How long tvctl's Chrome keeps running without a player and other work: the
-/// next player opens fast, and an unused Chrome leaves the Dock afterwards.
-const IDLE_QUIT: Duration = Duration::from_secs(60);
-
-/// A player command found no player, or the player shows other content than
+/// A player command found nothing playing, or the player shows other content than
 /// the caller expected (see `Backend::open`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gone {
@@ -44,7 +42,10 @@ pub enum Gone {
 impl fmt::Display for Gone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Gone::NoPlayer => write!(f, "no player is open (open one with `tvctl open <URL>`)"),
+            Gone::NoPlayer => write!(
+                f,
+                "nothing is playing (play something with `tvctl open <URL>`)"
+            ),
             Gone::Replaced => write!(f, "the player shows something else now"),
         }
     }
@@ -52,7 +53,7 @@ impl fmt::Display for Gone {
 
 impl std::error::Error for Gone {}
 
-/// What the window shows.
+/// What the window plays.
 struct Content {
     plugin: Arc<Plugin>,
     /// `Page.addScriptToEvaluateOnNewDocument` id of the plugin's adapter.
@@ -62,22 +63,24 @@ struct Content {
     last_status: Value,
 }
 
-/// The player window.
+/// The player window (or a hidden tab).
 struct ChromePlayer {
     target_id: String,
     session_id: String,
-    content: Mutex<Content>,
+    /// None: the home.
+    content: Mutex<Option<Content>>,
     /// Script id of the input control.
     input_script: Mutex<String>,
 }
 
 impl ChromePlayer {
-    fn plugin(&self) -> Arc<Plugin> {
-        self.content.lock().unwrap().plugin.clone()
+    fn plugin(&self) -> Option<Arc<Plugin>> {
+        let content = self.content.lock().unwrap();
+        content.as_ref().map(|c| c.plugin.clone())
     }
 
-    fn generation(&self) -> u64 {
-        self.content.lock().unwrap().generation
+    fn generation(&self) -> Option<u64> {
+        self.content.lock().unwrap().as_ref().map(|c| c.generation)
     }
 }
 
@@ -87,22 +90,36 @@ struct Instance {
     cdp: Cdp,
     chrome: PathBuf,
     profile: PathBuf,
-    player: Slot,
+    window: Slot,
     /// The proxy PAC script Chrome was started with (`proxy::pac`).
     pac: Option<String>,
 }
 
 impl Instance {
-    fn player(&self) -> Option<Arc<ChromePlayer>> {
-        self.player.lock().unwrap().clone()
+    fn window(&self) -> Option<Arc<ChromePlayer>> {
+        self.window.lock().unwrap().clone()
+    }
+
+    fn playing(&self) -> bool {
+        self.window().is_some_and(|w| w.generation().is_some())
     }
 }
 
 pub struct Backend {
-    shared: Arc<Shared>,
-    /// Serializes `open` (one window) and window creation (so new targets can
-    /// be matched to requests).
+    instance: Mutex<Option<Arc<Instance>>>,
+    /// Why Chrome may not be started or used now, if so.
+    refuse: Mutex<Option<&'static str>>,
+    /// Serializes `open` and making the window.
     open_lock: Mutex<()>,
+    /// Held while a target is created, so that it can be matched to its request.
+    target_lock: Mutex<()>,
+    /// Counts `stop`s: one during an `open` cancels it.
+    stops: AtomicU64,
+    /// Why the last `open` failed; the home shows it.
+    home_error: Mutex<Option<String>>,
+    /// Tells `keep_window` that the window may be gone.
+    wake: Sender<()>,
+    wakes: Mutex<Option<Receiver<()>>>,
     next_generation: AtomicU64,
     /// Size and position of the window when it last reported them (not in
     /// fullscreen); a new window opens there.
@@ -117,111 +134,6 @@ pub struct Backend {
 
 /// Video area size and window position.
 type Frame = ((f64, f64), (f64, f64));
-
-/// State that the event watcher and the idle timers use too.
-#[derive(Default)]
-struct Shared {
-    instance: Mutex<Option<Arc<Instance>>>,
-    idle: Mutex<Idle>,
-}
-
-/// Work in progress on Chrome. Lock order: `Shared::instance`, then `Shared::idle`.
-#[derive(Default)]
-struct Idle {
-    /// Operations that use Chrome without (yet) owning the player: `open`, logins.
-    busy: usize,
-    /// Bumped by every operation and every scheduled quit; a scheduled quit only
-    /// runs if nothing happened since.
-    generation: u64,
-}
-
-impl Idle {
-    fn begin(&mut self) {
-        self.busy += 1;
-        self.generation += 1;
-    }
-
-    fn end(&mut self) {
-        self.busy -= 1;
-    }
-
-    /// Starts a new idle period and returns its generation.
-    fn schedule(&mut self) -> u64 {
-        self.generation += 1;
-        self.generation
-    }
-
-    fn may_quit(&self, generation: u64) -> bool {
-        self.busy == 0 && self.generation == generation
-    }
-}
-
-impl Shared {
-    /// Quits Chrome after `IDLE_QUIT` unless something uses it in the meantime.
-    fn schedule_quit(self: &Arc<Self>) {
-        let generation = self.idle.lock().unwrap().schedule();
-        let shared = self.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(IDLE_QUIT);
-            shared.quit_if_idle(generation);
-        });
-    }
-
-    /// `schedule_quit` when Chrome has no player.
-    fn schedule_quit_if_unused(self: &Arc<Self>) {
-        let unused = self
-            .instance
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|inst| inst.player().is_none());
-        if unused {
-            self.schedule_quit();
-        }
-    }
-
-    fn quit_if_idle(&self, generation: u64) {
-        let mut guard = self.instance.lock().unwrap();
-        if !self.idle.lock().unwrap().may_quit(generation) {
-            return;
-        }
-        let Some(inst) = guard.as_ref() else {
-            return;
-        };
-        if inst.player().is_some() {
-            return;
-        }
-        let inst = guard.take().unwrap();
-        if !inst.cdp.is_closed() {
-            let _ = inst
-                .cdp
-                .call("Browser.close", json!({}), None, Duration::from_secs(5));
-            // Keep the instance lock until Chrome is gone: a Chrome started on the
-            // profile meanwhile would hand its window to the exiting one.
-            if let Err(e) = wait_profile_unlocked(&inst.profile) {
-                log!("chrome: quitting idle Chrome: {e:#}");
-            }
-        }
-    }
-}
-
-/// Marks Chrome busy (not idle) while alive; afterwards an unused Chrome quits
-/// after `IDLE_QUIT`.
-struct Busy(Arc<Shared>);
-
-impl Busy {
-    fn new(shared: &Arc<Shared>) -> Busy {
-        shared.idle.lock().unwrap().begin();
-        Busy(shared.clone())
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        self.0.idle.lock().unwrap().end();
-        self.0.schedule_quit_if_unused();
-    }
-}
 
 fn chrome_path() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("TVCTL_CHROME") {
@@ -349,9 +261,16 @@ fn read_devtools_port(profile: &Path) -> Option<String> {
 impl Backend {
     pub fn new() -> Backend {
         let saved = load_window(&window_file());
+        let (wake, wakes) = std::sync::mpsc::channel();
         Backend {
-            shared: Arc::default(),
-            open_lock: Mutex::new(()),
+            instance: Mutex::default(),
+            refuse: Mutex::default(),
+            open_lock: Mutex::default(),
+            target_lock: Mutex::default(),
+            stops: AtomicU64::new(0),
+            home_error: Mutex::default(),
+            wake,
+            wakes: Mutex::new(Some(wakes)),
             next_generation: AtomicU64::new(0),
             last_frame: Mutex::new(saved.frame),
             fullscreen: Mutex::new(saved.fullscreen),
@@ -367,7 +286,7 @@ impl Backend {
 
     /// Hands the page the answer to its request; it may have gone by now.
     pub fn answer_input(&self, context: &Value, answer: &Value) {
-        if let Ok((inst, player)) = self.player(None) {
+        if let Some((inst, player)) = self.shown() {
             let _ = inst.cdp.call(
                 "Runtime.evaluate",
                 json!({ "expression": input::answer_script(answer), "contextId": context }),
@@ -392,9 +311,9 @@ impl Backend {
         }))
     }
 
-    /// Calls a DevTools method on the player page (tests).
+    /// Calls a DevTools method on the window's page (tests).
     pub fn cdp(&self, method: &str, params: Value) -> Result<Value> {
-        let (inst, player) = self.player(None)?;
+        let (inst, player) = self.window_now()?;
         inst.cdp.call(
             method,
             params,
@@ -413,7 +332,7 @@ impl Backend {
     /// tvctl's Chrome is not running).
     pub fn pac_current(&self) -> Option<bool> {
         let want = self.pac.lock().unwrap().clone();
-        let guard = self.shared.instance.lock().unwrap();
+        let guard = self.instance.lock().unwrap();
         guard
             .as_ref()
             .filter(|i| !i.cdp.is_closed())
@@ -421,18 +340,18 @@ impl Backend {
     }
 
     /// Makes sure Chrome runs with the current proxy settings, restarting it
-    /// if it started with others. A player window is closed for that only
-    /// with `close_player` (an `open` replaces it anyway); otherwise the
-    /// restart is refused while a player is open. Callers hold a `Busy`.
-    fn ensure_pac(&self, close_player: bool) -> Result<()> {
+    /// if it started with others. What plays is stopped for that only with
+    /// `stop_player` (an `open` replaces it anyway); otherwise the restart is
+    /// refused while something plays.
+    fn ensure_pac(&self, stop_player: bool) -> Result<()> {
         let inst = self.instance()?;
         let want = self.pac.lock().unwrap().clone();
         if inst.pac == want {
             return Ok(());
         }
-        if inst.player().is_some() && !close_player {
+        if inst.playing() && !stop_player {
             bail!(
-                "the proxy settings changed since tvctl's Chrome started; close the player \
+                "the proxy settings changed since tvctl's Chrome started; stop the player \
                  (`tvctl stop`) so Chrome restarts with them"
             );
         }
@@ -440,43 +359,30 @@ impl Backend {
         Ok(())
     }
 
-    /// Quits `inst` (forgetting its player) and starts Chrome anew. A Chrome
+    /// Quits `inst` (forgetting its window) and starts Chrome anew. A Chrome
     /// that does not quit on `Browser.close` is killed.
     fn restart(&self, inst: &Arc<Instance>) -> Result<Arc<Instance>> {
-        let mut guard = self.shared.instance.lock().unwrap();
+        let mut guard = self.instance.lock().unwrap();
         if guard.as_ref().is_some_and(|i| Arc::ptr_eq(i, inst)) {
             *guard = None;
         }
-        *inst.player.lock().unwrap() = None;
+        *inst.window.lock().unwrap() = None;
         let _ = inst
             .cdp
             .call("Browser.close", json!({}), None, Duration::from_secs(5));
-        // Keep the instance lock until Chrome is gone (see `quit_if_idle`).
-        if wait_profile_unlocked(&inst.profile).is_err() {
-            if let Some(pid) = browser_pid() {
-                log!("chrome: Chrome (pid {pid}) did not quit; killing it");
-                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
-            }
-            // A killed Chrome leaves its lock behind; it is stale once the pid is gone.
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while browser_pid().is_some_and(pid_alive) {
-                if Instant::now() > deadline {
-                    bail!("Chrome on {} does not quit", inst.profile.display());
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
-                let _ = std::fs::remove_file(inst.profile.join(f));
-            }
-        }
+        // Keep the instance lock until Chrome is gone: a Chrome started on the
+        // profile meanwhile would hand its window to the exiting one.
+        end_chrome(&inst.profile)?;
         drop(guard);
         self.instance()
     }
 
     /// Returns the running Chrome, launching (or reattaching to) it if needed.
-    /// Callers hold a `Busy` so that it does not quit as idle meanwhile.
     fn instance(&self) -> Result<Arc<Instance>> {
-        let mut guard = self.shared.instance.lock().unwrap();
+        let mut guard = self.instance.lock().unwrap();
+        if let Some(why) = *self.refuse.lock().unwrap() {
+            bail!("{why}");
+        }
         if let Some(inst) = guard.as_ref().filter(|i| !i.cdp.is_closed()) {
             return Ok(inst.clone());
         }
@@ -494,7 +400,7 @@ impl Backend {
         // Reuse a Chrome left running with this profile (e.g. after a server restart).
         // The port file alone does not prove that: in a copied profile it names
         // the original's Chrome, which this server must not drive or close.
-        let (cdp, pac) = match read_devtools_port(&profile)
+        let (cdp, pac, reused) = match read_devtools_port(&profile)
             .and_then(|url| Cdp::connect(&url).ok())
             .filter(|cdp| {
                 let ours = uses_profile(cdp, &profile);
@@ -503,8 +409,12 @@ impl Backend {
                 }
                 ours
             }) {
-            Some(cdp) => (cdp, read_pac_record()),
+            Some(cdp) => (cdp, read_pac_record(), true),
             None => {
+                // One that is still quitting would take the new one's place.
+                if browser_pid().is_some_and(pid_alive) {
+                    wait_profile_unlocked(&profile)?;
+                }
                 let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
                 let pac = self.pac.lock().unwrap().clone();
                 let pac_flags = pac_args(pac.as_deref())?;
@@ -539,7 +449,7 @@ impl Backend {
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 };
-                (cdp, pac)
+                (cdp, pac, false)
             }
         };
         cdp.call(
@@ -548,20 +458,34 @@ impl Backend {
             None,
             Duration::from_secs(5),
         )?;
+        if reused {
+            // Windows of the server before this one; this one makes its own.
+            let targets = cdp.call("Target.getTargets", json!({}), None, Duration::from_secs(5))?;
+            for t in targets["targetInfos"].as_array().into_iter().flatten() {
+                if t["type"] == "page" {
+                    let _ = cdp.call(
+                        "Target.closeTarget",
+                        json!({ "targetId": t["targetId"] }),
+                        None,
+                        Duration::from_secs(5),
+                    );
+                }
+            }
+        }
         Ok(Instance {
             cdp,
             chrome,
             profile,
-            player: Arc::default(),
+            window: Arc::default(),
             pac,
         })
     }
 
-    /// Forgets the player when its window is closed or Chrome exits.
+    /// Forgets the window when it is closed or Chrome exits, and has it made again.
     fn watch_events(&self, inst: &Arc<Instance>) {
         let events = inst.cdp.subscribe();
-        let slot = inst.player.clone();
-        let shared = self.shared.clone();
+        let slot = inst.window.clone();
+        let wake = self.wake.clone();
         let inputs = self.inputs.clone();
         std::thread::spawn(move || {
             for ev in events {
@@ -590,13 +514,13 @@ impl Backend {
                             *guard = None;
                         }
                         drop(guard);
-                        // The user closed the player window.
                         if closed {
-                            shared.schedule_quit_if_unused();
+                            let _ = wake.send(());
                         }
                     }
                     Some(CLOSED_EVENT) => {
                         *slot.lock().unwrap() = None;
+                        let _ = wake.send(());
                         break;
                     }
                     _ => {}
@@ -605,26 +529,67 @@ impl Backend {
         });
     }
 
-    /// The player, if it shows content `expect` (any content when None).
+    /// The window, if there is one now.
+    fn shown(&self) -> Option<(Arc<Instance>, Arc<ChromePlayer>)> {
+        let inst = self.instance.lock().unwrap().clone()?;
+        let window = inst.window()?;
+        Some((inst, window))
+    }
+
+    /// The window; waits for it while it is being made, but not for the rest of
+    /// an `open` that makes it.
+    fn window_now(&self) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
+        loop {
+            if let Some(shown) = self.shown() {
+                return Ok(shown);
+            }
+            if let Ok(_open) = self.open_lock.try_lock() {
+                return self.ensure_window();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The window, if it plays content `expect` (any content when None).
     fn player(&self, expect: Option<u64>) -> Result<(Arc<Instance>, Arc<ChromePlayer>), Gone> {
-        let inst = self
-            .shared
-            .instance
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or(Gone::NoPlayer)?;
-        let p = inst.player().ok_or(Gone::NoPlayer)?;
-        if expect.is_some_and(|g| g != p.generation()) {
+        let (inst, p) = self.shown().ok_or(Gone::NoPlayer)?;
+        let generation = p.generation().ok_or(Gone::NoPlayer)?;
+        if expect.is_some_and(|g| g != generation) {
             return Err(Gone::Replaced);
         }
         Ok((inst, p))
     }
 
+    /// Makes the window, and makes it again whenever it is gone. Never returns.
+    pub fn keep_window(&self) {
+        let Some(wakes) = self.wakes.lock().unwrap().take() else {
+            return;
+        };
+        let mut wait = Duration::from_secs(1);
+        loop {
+            // Refused: the one who refuses wakes this up afterwards.
+            if self.refuse.lock().unwrap().is_none()
+                && let Err(e) = self.window_now()
+            {
+                log!("chrome: opening the window: {e:#}");
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_secs(60));
+                continue;
+            }
+            wait = Duration::from_secs(1);
+            if wakes.recv().is_err() {
+                return;
+            }
+            // A quitting Chrome closes its windows first; let it finish.
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
     /// The content generation and plugin name of the player, if any.
     pub fn current(&self) -> Option<(u64, String)> {
         let (_, p) = self.player(None).ok()?;
-        let c = p.content.lock().unwrap();
+        let content = p.content.lock().unwrap();
+        let c = content.as_ref()?;
         Some((c.generation, c.plugin.name().to_string()))
     }
 
@@ -633,12 +598,12 @@ impl Backend {
     }
 
     /// Opens a new Chrome window for `url` and returns the Chrome it opened in
-    /// with its page target id. Callers hold `open_lock`.
+    /// with its page target id.
     ///
     /// The window is opened by starting Chrome again on the profile, which
     /// hands the URL to the running Chrome. A running Chrome has been seen to
     /// take the URL and open nothing (until restarted), so when no window
-    /// appears, the state is logged and, unless a player would be lost, Chrome
+    /// appears, the state is logged and, unless something plays, Chrome
     /// is restarted and the window opened once more.
     fn new_window(
         &self,
@@ -648,7 +613,7 @@ impl Backend {
     ) -> Result<(Arc<Instance>, String)> {
         match self.try_new_window(&inst, url, app) {
             Ok(target) => Ok((inst, target)),
-            Err(e) if inst.player().is_none() && !inst.cdp.is_closed() => {
+            Err(e) if !inst.playing() && !inst.cdp.is_closed() => {
                 log!("chrome: {e:#}; restarting Chrome and trying again");
                 let inst = self.restart(&inst)?;
                 let target = self.try_new_window(&inst, url, app)?;
@@ -659,6 +624,11 @@ impl Backend {
     }
 
     fn try_new_window(&self, inst: &Instance, url: &str, app: bool) -> Result<String> {
+        let _target = self.target_lock.lock().unwrap();
+        // Starting Chrome for the window would start another one now.
+        if let Some(why) = *self.refuse.lock().unwrap() {
+            bail!("{why}");
+        }
         let events = inst.cdp.subscribe();
         let window_arg = if app {
             format!("--app={url}")
@@ -685,21 +655,32 @@ impl Backend {
         });
         if created.is_err() {
             log_no_window(inst, &mut relay);
+            // With the running Chrome gone, the relay became the profile's Chrome
+            // itself, one that tvctl cannot drive.
+            if matches!(relay.try_wait(), Ok(None)) {
+                let pid = relay.id();
+                let _ = Command::new("kill").arg(pid.to_string()).status();
+                if browser_pid() == i32::try_from(pid).ok() {
+                    reap(relay);
+                    end_chrome(&inst.profile)?;
+                    return created.context("Chrome did not open a window");
+                }
+            }
         }
         reap(relay);
         created.context("Chrome did not open a window")
     }
 
-    /// Shows `action.url` in the player window (created if there is none),
-    /// replacing what it showed, and runs the adapter's `open`. Returns the new
-    /// content's generation with the response; player commands given that
-    /// generation fail with `Gone::Replaced` once something else is opened.
-    /// With `expect`, it only replaces content `expect` (checked under the
-    /// open lock, so a concurrent `open` cannot be overwritten).
+    /// Plays `action.url` in the window, replacing what it showed, and runs the
+    /// adapter's `open`. Returns the new content's generation with the response;
+    /// player commands given that generation fail with `Gone::Replaced` once
+    /// something else is opened. With `expect`, it only replaces content
+    /// `expect` (checked under the open lock, so a concurrent `open` cannot be
+    /// overwritten).
     ///
     /// `prepare` is what the content needs first and can take long (a VPN
     /// tunnel). It runs with the loading cover on screen; when it fails, what
-    /// the player showed stays.
+    /// played goes on. Any other failure leads to the home, which shows it.
     pub fn open(
         &self,
         plugin: &Plugin,
@@ -708,17 +689,33 @@ impl Backend {
         expect: Option<u64>,
         prepare: impl FnOnce() -> Result<()>,
     ) -> Result<(u64, Value)> {
-        let _busy = Busy::new(&self.shared);
+        let stops = self.stops.load(Ordering::SeqCst);
         let _open = self.open_lock.lock().unwrap();
         if expect.is_some() {
             self.player(expect)?;
         }
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let result = self.open_inner(generation, plugin, action, opts, prepare);
-        if result.is_err() {
-            // A failed open leaves no player: close the window (which may keep a
-            // stream or session busy).
-            let _ = self.close_unlocked(Some(generation));
+        let stopped = || self.stops.load(Ordering::SeqCst) != stops;
+        let result = self
+            .open_inner(generation, plugin, action, opts, prepare, &stopped)
+            .map_err(|e| {
+                if stopped() {
+                    anyhow!("stopped while opening")
+                } else {
+                    e
+                }
+            });
+        *self.home_error.lock().unwrap() = result
+            .as_ref()
+            .err()
+            // Closing the window is no failure to tell about.
+            .filter(|_| !stopped() && self.shown().is_some())
+            .map(|e| format!("{e:#}"));
+        if result.is_err()
+            && let Some((inst, window)) = self.shown()
+            && window.generation().is_none_or(|g| g == generation)
+        {
+            self.show_home(&inst, &window);
         }
         result.map(|v| (generation, v))
     }
@@ -730,135 +727,132 @@ impl Backend {
         action: Value,
         opts: &WindowOpts,
         prepare: impl FnOnce() -> Result<()>,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<Value> {
         let regional = plugin.manifest.region.is_some();
+        let url = action["url"].as_str().unwrap_or_default().to_string();
+        let plugin = Arc::new(plugin.clone());
+        let (inst, window) = self.ensure_window()?;
         let wait = if regional {
             loading::Wait::Vpn
         } else {
             loading::Wait::Page
         };
-        let url = action["url"].as_str().unwrap_or_default().to_string();
-        let plugin = Arc::new(plugin.clone());
-        let mut prepare = Some(prepare);
-        if let Ok((inst, player)) = self.player(None) {
-            show_loading(&inst, &player, wait);
-            let ready = prepare.take().expect("not run yet")();
-            if ready.is_err() {
-                let _ = evaluate(&inst, &player, loading::HIDE_SCRIPT, Duration::from_secs(2));
-            }
-            ready?;
+        show_loading(&inst, &window, wait);
+        // It comes to the front at once, with the cover.
+        focus(&inst, &window);
+        if let Err(e) = prepare() {
+            let _ = evaluate(&inst, &window, loading::HIDE_SCRIPT, Duration::from_secs(2));
+            return Err(e);
         }
         if regional {
-            // May restart Chrome, which closes the player.
+            // May restart Chrome, which closes the window.
             self.ensure_pac(true)?;
         }
-        let mut inst = self.instance()?;
-        let new_window = inst.player().is_none();
-        let mut new_fullscreen = false;
-        let player = match inst.player() {
-            Some(player) => {
-                // Same window: swap the adapter.
-                let old = player.content.lock().unwrap().adapter_script.clone();
-                let _ = inst.cdp.call(
-                    "Page.removeScriptToEvaluateOnNewDocument",
-                    json!({ "identifier": old }),
-                    Some(&player.session_id),
-                    Duration::from_secs(5),
-                );
-                let adapter_script = add_adapter(&inst, &player.session_id, &plugin)?;
-                *player.content.lock().unwrap() = Content {
-                    plugin,
-                    adapter_script,
-                    generation,
-                    last_status: Value::Null,
-                };
-                set_input(&inst, &player, 0)?;
-                show_loading(&inst, &player, loading::Wait::Page);
-                navigate(&inst, &player, &url)?;
-                apply_window_opts(&inst, &player, opts)?;
-                player
-            }
-            None => {
-                // The window opens before there is anything to load, so the wait
-                // is not a black (or missing) window. Chrome may have been
-                // restarted to open it.
-                let player;
-                (inst, player) =
-                    self.create_window(inst, generation, plugin, &loading::page_url())?;
-                show_loading(&inst, &player, wait);
-                let mut initial = opts.clone();
-                let last = *self.last_frame.lock().unwrap();
-                if !initial.changes_geometry()
-                    && let Some((size, position)) = last
-                {
-                    // Where the last player window was.
-                    initial.size = Some(size);
-                    initial.position = Some(position);
-                }
-                if opts.fullscreen.is_none()
-                    && !opts.changes_geometry()
-                    && *self.fullscreen.lock().unwrap()
-                {
-                    initial.fullscreen = Some(Switch::On);
-                }
-                // A layout without size fills its region; otherwise the window
-                // gets the default size (centered unless placed).
-                if initial.size.is_none() && initial.layout.is_none() {
-                    initial.size = Some(DEFAULT_SIZE);
-                }
-                if initial.position.is_none() && initial.layout.is_none() {
-                    initial.layout = Some(layout::Layout::Center);
-                }
-                apply_window_opts(&inst, &player, &initial)?;
-                new_fullscreen = initial.fullscreen == Some(Switch::On);
-                focus(&inst, &player);
-                if let Some(prepare) = prepare.take() {
-                    prepare()?;
-                    show_loading(&inst, &player, loading::Wait::Page);
-                }
-                navigate(&inst, &player, &url)?;
-                player
-            }
-        };
-        // What was opened comes to the front.
-        focus(&inst, &player);
+        let (inst, window) = self.ensure_window()?;
+        if stopped() {
+            bail!("stopped");
+        }
+        let adapter_script = add_adapter(&inst, &window.session_id, &plugin)?;
+        let old = window.content.lock().unwrap().replace(Content {
+            plugin,
+            adapter_script,
+            generation,
+            last_status: Value::Null,
+        });
+        let from_home = old.is_none();
+        if let Some(old) = old {
+            remove_script(&inst, &window, &old.adapter_script);
+        }
+        set_input(&inst, &window, 0)?;
+        show_loading(&inst, &window, loading::Wait::Page);
+        navigate(&inst, &window, &url)?;
+        apply_window_opts(&inst, &window, opts)?;
+        focus(&inst, &window);
 
         // Plugins may ask to be navigated elsewhere first (e.g. to a canonical URL).
         let mut result = Value::Null;
         for _ in 0..3 {
-            wait_loaded(&inst, &player)?;
-            result = run_adapter(&inst, &player, &action, Duration::from_secs(40))?;
+            wait_loaded(&inst, &window)?;
+            result = run_adapter(&inst, &window, &action, Duration::from_secs(40))?;
             match result.get("navigate").and_then(Value::as_str) {
-                Some(next) => navigate(&inst, &player, next)?,
-                None => break,
+                Some(next) if !stopped() => navigate(&inst, &window, next)?,
+                _ => break,
             }
         }
-        if new_window {
-            // Going back must not lead to the empty loading page.
-            let _ = inst.cdp.call(
-                "Page.resetNavigationHistory",
-                json!({}),
-                Some(&player.session_id),
-                Duration::from_secs(5),
-            );
+        if stopped() {
+            bail!("stopped");
         }
-        if new_fullscreen {
-            keep_fullscreen(&inst, &player)?;
+        if from_home {
+            // Going back must not lead to the empty page of the home.
+            forget_history(&inst, &window);
         }
-        let _ = evaluate(&inst, &player, loading::HIDE_SCRIPT, Duration::from_secs(5));
-        self.respond(&inst, &player, result)
+        let _ = evaluate(&inst, &window, loading::HIDE_SCRIPT, Duration::from_secs(5));
+        self.respond(&inst, &window, result)
     }
 
-    /// Opens the player window at `url` and makes it the player. Returns the
-    /// Chrome it opened in (see `new_window`) with the player.
-    fn create_window(
-        &self,
-        inst: Arc<Instance>,
-        generation: u64,
-        plugin: Arc<Plugin>,
-        url: &str,
-    ) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
-        let (inst_arc, target_id) = self.new_window(inst, url, true)?;
+    /// The window, made with the home if there is none. Callers hold `open_lock`.
+    fn ensure_window(&self) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
+        let inst = self.instance()?;
+        if let Some(window) = inst.window() {
+            return Ok((inst, window));
+        }
+        // Chrome may have been restarted to open it.
+        let (inst, window) = self.create_window(inst)?;
+        // Where the last window was.
+        let last = *self.last_frame.lock().unwrap();
+        let fullscreen = *self.fullscreen.lock().unwrap();
+        let (size, position) = last.unzip();
+        let opts = WindowOpts {
+            size: size.or(Some(DEFAULT_SIZE)),
+            position,
+            layout: position.is_none().then_some(layout::Layout::Center),
+            fullscreen: fullscreen.then_some(Switch::On),
+        };
+        apply_window_opts(&inst, &window, &opts)?;
+        focus(&inst, &window);
+        if fullscreen {
+            keep_fullscreen(&inst, &window)?;
+        }
+        *inst.window.lock().unwrap() = Some(window.clone());
+        self.show_home(&inst, &window);
+        // Closed before anyone watched for it.
+        inst.window()
+            .map(|w| (inst, w))
+            .context("the window was closed")
+    }
+
+    /// Shows the home. A window that cannot is closed; `keep_window` makes
+    /// another one.
+    fn show_home(&self, inst: &Instance, window: &ChromePlayer) {
+        let old = window.content.lock().unwrap().take();
+        if let Some(old) = old {
+            remove_script(inst, window, &old.adapter_script);
+        }
+        let shown =
+            set_input(inst, window, 0).and_then(|()| navigate(inst, window, &input::home_url()));
+        match shown {
+            Ok(()) => forget_history(inst, window),
+            Err(e) => {
+                log!("chrome: showing the home: {e:#}");
+                close_tab(inst, window);
+                let mut slot = inst.window.lock().unwrap();
+                if slot
+                    .as_ref()
+                    .is_some_and(|w| w.target_id == window.target_id)
+                {
+                    *slot = None;
+                }
+                drop(slot);
+                let _ = self.wake.send(());
+            }
+        }
+    }
+
+    /// Opens the window. Returns the Chrome it opened in (see `new_window`) with
+    /// it; it does not show the home yet.
+    fn create_window(&self, inst: Arc<Instance>) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
+        let (inst_arc, target_id) = self.new_window(inst, &input::home_url(), true)?;
         let inst = &*inst_arc;
         let attached = inst.cdp.call(
             "Target.attachToTarget",
@@ -878,7 +872,6 @@ impl Backend {
             Some(&session_id),
             Duration::from_secs(5),
         )?;
-        let adapter_script = add_adapter(inst, &session_id, &plugin)?;
         // The ducking hook, in every frame (`tvctl duck`).
         inst.cdp.call(
             "Page.addScriptToEvaluateOnNewDocument",
@@ -926,14 +919,8 @@ impl Backend {
             target_id,
             session_id,
             input_script: Mutex::new(input_script),
-            content: Mutex::new(Content {
-                plugin,
-                adapter_script,
-                generation,
-                last_status: Value::Null,
-            }),
+            content: Mutex::default(),
         });
-        *inst.player.lock().unwrap() = Some(player.clone());
         Ok((inst_arc, player))
     }
 
@@ -952,17 +939,22 @@ impl Backend {
     }
 
     pub fn window(&self, opts: &WindowOpts) -> Result<Value> {
-        if !self.has_player()
-            && let Some(sw) = opts.fullscreen
+        let (inst, player) = self.window_now()?;
+        let mut applied = opts.clone();
+        let last = *self.last_frame.lock().unwrap();
+        if let (Some(sw), Some((size, position))) = (opts.fullscreen, last)
             && !opts.changes_geometry()
+            && geometry(&inst, &player)?.bounds["windowState"] == "fullscreen"
+            && !sw.resolve(true)
         {
-            // For the next window.
-            let on = sw.resolve(*self.fullscreen.lock().unwrap());
-            self.save_window(|w| w.fullscreen = on);
-            return Ok(json!({ "window": { "fullscreen": on } }));
+            // Chrome may leave fullscreen to another place than the window had.
+            applied = WindowOpts {
+                size: Some(size),
+                position: Some(position),
+                ..WindowOpts::default()
+            };
         }
-        let (inst, player) = self.player(None)?;
-        if let Some(on) = apply_window_opts(&inst, &player, opts)? {
+        if let Some(on) = apply_window_opts(&inst, &player, &applied)? {
             self.save_window(|w| w.fullscreen = on);
         }
         // Entering fullscreen means watching, and the idle cursor hides only
@@ -970,12 +962,15 @@ impl Backend {
         if opts.fullscreen.is_some() {
             focus(&inst, &player);
         }
-        let status = run_adapter(
-            &inst,
-            &player,
-            &json!({ "action": "status" }),
-            Duration::from_secs(10),
-        )?;
+        let status = match player.plugin() {
+            Some(_) => run_adapter(
+                &inst,
+                &player,
+                &json!({ "action": "status" }),
+                Duration::from_secs(10),
+            )?,
+            None => Value::Null,
+        };
         self.respond(&inst, &player, status)
     }
 
@@ -995,28 +990,23 @@ impl Backend {
         }
     }
 
-    /// Closes the player window if it shows content `expect` (any when None).
+    /// Ends playback of content `expect` (whatever plays or opens when None) and
+    /// shows the home.
     pub fn close(&self, expect: Option<u64>) -> Result<Value> {
         let _guard = self.guard_for(expect);
-        self.close_unlocked(expect)
-    }
-
-    /// `close` for callers that hold the open lock already.
-    fn close_unlocked(&self, expect: Option<u64>) -> Result<Value> {
-        let (inst, player) = self.player(expect)?;
-        inst.cdp.call(
-            "Target.closeTarget",
-            json!({ "targetId": player.target_id }),
-            None,
-            Duration::from_secs(5),
-        )?;
-        let mut slot = inst.player.lock().unwrap();
-        if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &player)) {
-            *slot = None;
+        if expect.is_none() {
+            self.stops.fetch_add(1, Ordering::SeqCst);
         }
-        drop(slot);
-        self.shared.schedule_quit_if_unused();
-        Ok(json!({ "closed": true }))
+        match self.player(expect) {
+            Ok((inst, window)) => {
+                *self.home_error.lock().unwrap() = None;
+                self.show_home(&inst, &window);
+            }
+            // Nothing to end.
+            Err(Gone::NoPlayer) if expect.is_none() => {}
+            Err(gone) => return Err(gone.into()),
+        }
+        Ok(json!({ "stopped": true }))
     }
 
     /// Runs a script in the player page, ignoring failures (e.g. a page that is
@@ -1030,16 +1020,16 @@ impl Backend {
         }
     }
 
-    /// Evaluates a script in the player page and returns its (awaited) value.
+    /// Evaluates a script in the window's page and returns its (awaited) value.
     pub fn eval(&self, script: &str) -> Result<Value> {
-        let (inst, player) = self.player(None)?;
+        let (inst, player) = self.window_now()?;
         evaluate(&inst, &player, script, Duration::from_secs(30))
     }
 
     /// Captures the page (works even when the window is covered).
     pub fn screenshot(&self, path: &str) -> Result<Value> {
         use base64::Engine;
-        let (inst, player) = self.player(None)?;
+        let (inst, player) = self.window_now()?;
         let shot = inst.cdp.call(
             "Page.captureScreenshot",
             json!({ "format": "png" }),
@@ -1058,13 +1048,19 @@ impl Backend {
         let Ok((_, p)) = self.player(None) else {
             return Value::Null;
         };
-        let c = p.content.lock().unwrap();
+        let content = p.content.lock().unwrap();
+        let Some(c) = &*content else {
+            return Value::Null;
+        };
         json!({ "service": c.plugin.name(), "title": c.last_status.get("title") })
     }
 
-    /// Closes Chrome if this server started or attached to it.
+    /// Closes Chrome for good.
     pub fn shutdown(&self) {
-        if let Some(inst) = self.shared.instance.lock().unwrap().take() {
+        *self.refuse.lock().unwrap() = Some("the server is stopping");
+        // Not while a window is being opened: that would start Chrome again.
+        let _target = self.target_lock.lock().unwrap();
+        if let Some(inst) = self.instance.lock().unwrap().take() {
             let _ = inst
                 .cdp
                 .call("Browser.close", json!({}), None, Duration::from_secs(5));
@@ -1074,7 +1070,6 @@ impl Backend {
     /// Opens the plugin's login page in a normal Chrome window and blocks until the
     /// user closes that window; then checks the login state.
     pub fn login(&self, plugin: &Plugin, site: Option<&str>) -> Result<Value> {
-        let _busy = Busy::new(&self.shared);
         let auth_cfg = plugin
             .manifest
             .auth
@@ -1092,10 +1087,7 @@ impl Backend {
             self.ensure_pac(false)?;
         }
         let inst = self.instance()?;
-        let (inst, target) = {
-            let _open = self.open_lock.lock().unwrap();
-            self.new_window(inst, &login_url, false)?
-        };
+        let (inst, target) = self.new_window(inst, &login_url, false)?;
         // The user closes the window much later than this subscription.
         let events = inst.cdp.subscribe();
         let _ = wait_event(&events, Duration::from_secs(30 * 60), |ev| {
@@ -1111,17 +1103,30 @@ impl Backend {
     /// quits it. The controlled Chrome has to stop first (one Chrome per profile).
     fn plain_login(&self, url: &str) -> Result<()> {
         {
-            let mut guard = self.shared.instance.lock().unwrap();
-            if let Some(inst) = guard.as_ref() {
-                if inst.player().is_some() {
-                    bail!("close the player first (`tvctl stop`; login needs to restart Chrome)");
-                }
+            // Not while a window is being opened: that would start Chrome again.
+            let _target = self.target_lock.lock().unwrap();
+            let mut guard = self.instance.lock().unwrap();
+            let mut refuse = self.refuse.lock().unwrap();
+            if let Some(why) = *refuse {
+                bail!("{why}");
+            }
+            if guard.as_ref().is_some_and(|i| i.playing()) {
+                bail!("stop the player first (`tvctl stop`; login needs to restart Chrome)");
+            }
+            *refuse = Some("a login window is open; quit that Chrome (Cmd+Q) when done");
+            if let Some(inst) = guard.take() {
                 let _ = inst
                     .cdp
                     .call("Browser.close", json!({}), None, Duration::from_secs(5));
             }
-            *guard = None;
         }
+        let result = self.run_plain_login(url);
+        *self.refuse.lock().unwrap() = None;
+        let _ = self.wake.send(());
+        result
+    }
+
+    fn run_plain_login(&self, url: &str) -> Result<()> {
         let chrome = chrome_path()?;
         let profile = profile_dir();
         std::fs::create_dir_all(&profile)?;
@@ -1145,7 +1150,6 @@ impl Backend {
 
     /// Checks the login cookies of a plugin in the Chrome profile.
     pub fn login_status(&self, plugin: &Plugin) -> Result<Value> {
-        let _busy = Busy::new(&self.shared);
         let auth_cfg = plugin
             .manifest
             .auth
@@ -1183,7 +1187,6 @@ impl Backend {
         sort: Option<&str>,
         limit: usize,
     ) -> Result<Value> {
-        let _busy = Busy::new(&self.shared);
         let search = plugin
             .manifest
             .search
@@ -1198,7 +1201,7 @@ impl Backend {
             self.ensure_pac(false)?;
         }
         let inst = self.instance()?;
-        let tab = hidden_tab(&inst, plugin)?;
+        let tab = self.hidden_tab(&inst)?;
         let result = (|| {
             let expr = format!(
                 "(async (limit, kind, sort) => {{\n{script}\n}})({limit}, {}, {})",
@@ -1220,13 +1223,11 @@ impl Backend {
             bail!("search page kept redirecting")
         })();
         close_tab(&inst, &tab);
-        self.shared.schedule_quit_if_unused();
         Ok(search_output(plugin.name(), query, result?))
     }
 
     /// The sites of `plugin` whose login cookies are in the profile.
     pub fn logged_in_sites(&self, plugin: &Plugin) -> Result<Vec<(String, AuthSite)>> {
-        let _busy = Busy::new(&self.shared);
         let Some(auth_cfg) = plugin.manifest.auth.as_ref() else {
             return Ok(Vec::new());
         };
@@ -1251,12 +1252,11 @@ impl Backend {
     /// service sees the login in use (its web app refreshes its tokens), then
     /// closes the tab. The player is untouched.
     pub fn visit(&self, plugin: &Plugin, url: &str, linger: Duration) -> Result<()> {
-        let _busy = Busy::new(&self.shared);
         if plugin.manifest.region.is_some() {
             self.ensure_pac(false)?;
         }
         let inst = self.instance()?;
-        let tab = hidden_tab(&inst, plugin)?;
+        let tab = self.hidden_tab(&inst)?;
         let result = (|| {
             navigate(&inst, &tab, url)?;
             wait_loaded(&inst, &tab)?;
@@ -1264,20 +1264,87 @@ impl Backend {
             Ok(())
         })();
         close_tab(&inst, &tab);
-        self.shared.schedule_quit_if_unused();
         result
     }
 
+    /// Opens an invisible tab (no window; the player is untouched).
+    fn hidden_tab(&self, inst: &Instance) -> Result<ChromePlayer> {
+        let _target = self.target_lock.lock().unwrap();
+        // A hidden target has no UI at all; Chrome allows it only in some debugging
+        // setups, so fall back to a minimized background window.
+        let created = inst
+            .cdp
+            .call(
+                "Target.createTarget",
+                json!({ "url": "about:blank", "hidden": true }),
+                None,
+                Duration::from_secs(10),
+            )
+            .or_else(|_| {
+                inst.cdp.call(
+                    "Target.createTarget",
+                    json!({
+                        "url": "about:blank",
+                        "newWindow": true,
+                        "background": true,
+                        "windowState": "minimized",
+                    }),
+                    None,
+                    Duration::from_secs(10),
+                )
+            })?;
+        let target_id = created["targetId"]
+            .as_str()
+            .context("no target id")?
+            .to_string();
+        let tab = (|| -> Result<ChromePlayer> {
+            let attached = inst.cdp.call(
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+                None,
+                Duration::from_secs(10),
+            )?;
+            let tab = ChromePlayer {
+                input_script: Mutex::default(),
+                target_id: target_id.clone(),
+                session_id: attached["sessionId"]
+                    .as_str()
+                    .context("no session id")?
+                    .to_string(),
+                content: Mutex::default(),
+            };
+            // A hidden tab is never visible: keep timers and rendering running.
+            let _ = inst.cdp.call(
+                "Emulation.setFocusEmulationEnabled",
+                json!({ "enabled": true }),
+                Some(&tab.session_id),
+                Duration::from_secs(5),
+            );
+            Ok(tab)
+        })();
+        if tab.is_err() {
+            let _ = inst.cdp.call(
+                "Target.closeTarget",
+                json!({ "targetId": target_id }),
+                None,
+                Duration::from_secs(5),
+            );
+        }
+        tab
+    }
+
+    /// The answer to a command: what plays (nulls at the home) and the window.
     fn respond(&self, inst: &Instance, player: &ChromePlayer, result: Value) -> Result<Value> {
-        let service = {
-            let mut c = player.content.lock().unwrap();
+        let service = player.content.lock().unwrap().as_mut().map(|c| {
             if result.is_object() {
                 c.last_status = result.clone();
             }
             c.plugin.name().to_string()
-        };
+        });
         let window = window_info(inst, player)?;
+        // On its way into fullscreen the window has sizes that are not its own.
         if window["fullscreen"] == false
+            && !*self.fullscreen.lock().unwrap()
             && let (Some(w), Some(h), Some(x), Some(y)) = (
                 window["size"]["width"].as_f64(),
                 window["size"]["height"].as_f64(),
@@ -1290,82 +1357,18 @@ impl Backend {
                 self.save_window(|w| w.frame = frame);
             }
         }
-        Ok(json!({
+        let home = service.is_none();
+        let mut answer = json!({
+            "home": home,
             "service": service,
             "player": result,
             "window": window,
-        }))
+        });
+        if home && let Some(e) = &*self.home_error.lock().unwrap() {
+            answer["open_error"] = json!(e);
+        }
+        Ok(answer)
     }
-}
-
-/// Opens an invisible tab for `plugin` (no window; the player is untouched).
-fn hidden_tab(inst: &Instance, plugin: &Plugin) -> Result<ChromePlayer> {
-    // A hidden target has no UI at all; Chrome allows it only in some debugging
-    // setups, so fall back to a minimized background window.
-    let created = inst
-        .cdp
-        .call(
-            "Target.createTarget",
-            json!({ "url": "about:blank", "hidden": true }),
-            None,
-            Duration::from_secs(10),
-        )
-        .or_else(|_| {
-            inst.cdp.call(
-                "Target.createTarget",
-                json!({
-                    "url": "about:blank",
-                    "newWindow": true,
-                    "background": true,
-                    "windowState": "minimized",
-                }),
-                None,
-                Duration::from_secs(10),
-            )
-        })?;
-    let target_id = created["targetId"]
-        .as_str()
-        .context("no target id")?
-        .to_string();
-    let tab = (|| -> Result<ChromePlayer> {
-        let attached = inst.cdp.call(
-            "Target.attachToTarget",
-            json!({ "targetId": target_id, "flatten": true }),
-            None,
-            Duration::from_secs(10),
-        )?;
-        let tab = ChromePlayer {
-            input_script: Mutex::default(),
-            target_id: target_id.clone(),
-            session_id: attached["sessionId"]
-                .as_str()
-                .context("no session id")?
-                .to_string(),
-            content: Mutex::new(Content {
-                plugin: Arc::new(plugin.clone()),
-                adapter_script: String::new(),
-                generation: 0,
-                last_status: Value::Null,
-            }),
-        };
-        // A hidden tab is never visible: keep timers and rendering running.
-        let _ = inst.cdp.call(
-            "Emulation.setFocusEmulationEnabled",
-            json!({ "enabled": true }),
-            Some(&tab.session_id),
-            Duration::from_secs(5),
-        );
-        Ok(tab)
-    })();
-    if tab.is_err() {
-        let _ = inst.cdp.call(
-            "Target.closeTarget",
-            json!({ "targetId": target_id }),
-            None,
-            Duration::from_secs(5),
-        );
-    }
-    tab
 }
 
 fn add_input(inst: &Instance, session_id: &str, until: u64) -> Result<String> {
@@ -1422,6 +1425,26 @@ fn set_input(inst: &Instance, player: &ChromePlayer, until: u64) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Takes a script added with `Page.addScriptToEvaluateOnNewDocument` away.
+fn remove_script(inst: &Instance, window: &ChromePlayer, script: &str) {
+    let _ = inst.cdp.call(
+        "Page.removeScriptToEvaluateOnNewDocument",
+        json!({ "identifier": script }),
+        Some(&window.session_id),
+        Duration::from_secs(5),
+    );
+}
+
+/// Forgets the pages before the current one.
+fn forget_history(inst: &Instance, window: &ChromePlayer) {
+    let _ = inst.cdp.call(
+        "Page.resetNavigationHistory",
+        json!({}),
+        Some(&window.session_id),
+        Duration::from_secs(5),
+    );
 }
 
 fn close_tab(inst: &Instance, tab: &ChromePlayer) {
@@ -1585,6 +1608,30 @@ fn wait_profile_unlocked(profile: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Waits until the quitting Chrome on `profile` is gone, and kills it if it does
+/// not quit.
+fn end_chrome(profile: &Path) -> Result<()> {
+    if wait_profile_unlocked(profile).is_ok() {
+        return Ok(());
+    }
+    if let Some(pid) = browser_pid() {
+        log!("chrome: Chrome (pid {pid}) did not quit; killing it");
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+    // A killed Chrome leaves its lock behind; it is stale once the pid is gone.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while browser_pid().is_some_and(pid_alive) {
+        if Instant::now() > deadline {
+            bail!("Chrome on {} does not quit", profile.display());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+        let _ = std::fs::remove_file(profile.join(f));
+    }
+    Ok(())
+}
+
 fn wait_event<T>(
     events: &Receiver<Value>,
     timeout: Duration,
@@ -1656,7 +1703,7 @@ fn run_adapter(
     action: &Value,
     timeout: Duration,
 ) -> Result<Value> {
-    let plugin = player.plugin();
+    let plugin = player.plugin().ok_or(Gone::NoPlayer)?;
     let adapter = plugin
         .file("chrome.js")
         .context("plugin has no chrome.js")?;
@@ -1908,26 +1955,6 @@ mod tests {
         );
         std::fs::write(dir.path().join("DevToolsActivePort"), "9222\n").unwrap();
         assert_eq!(read_devtools_port(dir.path()), None);
-    }
-
-    #[test]
-    fn idle_quit_needs_quiet_since_scheduling() {
-        let mut idle = Idle::default();
-        let g = idle.schedule();
-        assert!(idle.may_quit(g));
-
-        // Work started after scheduling cancels the quit, even once it ends.
-        idle.begin();
-        assert!(!idle.may_quit(g));
-        idle.end();
-        assert!(!idle.may_quit(g));
-
-        // A newer schedule supersedes older ones; nothing quits while busy.
-        idle.begin();
-        let g = idle.schedule();
-        assert!(!idle.may_quit(g));
-        idle.end();
-        assert!(idle.may_quit(g));
     }
 
     #[test]

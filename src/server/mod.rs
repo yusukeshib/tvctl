@@ -17,7 +17,7 @@ use crate::airplay;
 use crate::cast;
 use crate::client;
 use crate::duck;
-use crate::input::{self, Input};
+use crate::input;
 use crate::player_host::{self, HostError};
 use crate::plugin::{Plugin, Registry};
 use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
@@ -293,7 +293,13 @@ impl Router {
     /// A player command from the command line. `next`/`prev` on a cast video
     /// move through the cast queue, so the YouTube app follows.
     fn player(&self, action: PlayerAction) -> Result<Value, String> {
-        let (generation, plugin) = self.chrome.current().ok_or(Gone::NoPlayer.to_string())?;
+        let Some((generation, plugin)) = self.chrome.current() else {
+            return match action {
+                // The window alone.
+                PlayerAction::Status => self.chrome.window(&WindowOpts::default()).map_err(err),
+                _ => Err(Gone::NoPlayer.to_string()),
+            };
+        };
         let value = serde_json::to_value(&action).expect("serializable");
         let name = value["action"].as_str().unwrap_or_default();
         if let Some(m) = self.registry.get(&plugin).map(|p| &p.manifest)
@@ -324,24 +330,7 @@ impl Router {
     /// Runs what the user did with the mouse in the player window and answers
     /// with the player's status and the actions it has.
     fn input(&self, request: &input::Request) {
-        let result = match serde_json::from_str(&request.payload) {
-            Err(e) => Err(format!("bad request: {e}")),
-            Ok(Input::Status) => self.player(PlayerAction::Status),
-            Ok(Input::Player { action }) => self.player(action),
-            Ok(Input::Fullscreen) => self
-                .chrome
-                .window(&WindowOpts {
-                    fullscreen: Some(Switch::Toggle),
-                    ..Default::default()
-                })
-                .map_err(err),
-            Ok(Input::Stop) => {
-                if let Err(e) = self.chrome.close(None) {
-                    log!("input: stop: {e:#}");
-                }
-                return;
-            }
-        };
+        let result = input::parse(&request.payload).and_then(|r| self.handle(r));
         let answer = match result {
             Ok(mut v) => {
                 v["actions"] = v["service"]
@@ -679,7 +668,7 @@ impl Router {
 }
 
 /// Runs the server until a `Shutdown` request (`tvctl server down`). Opening or
-/// closing the player never starts or stops it.
+/// stopping something never starts or stops it.
 pub fn run() -> Result<()> {
     let socket = client::socket_path();
     if client::is_running() {
@@ -727,6 +716,8 @@ pub fn run() -> Result<()> {
             input_host.input(&request);
         }
     });
+    let window_host = router.clone();
+    std::thread::spawn(move || window_host.chrome.keep_window());
     let duck_host = router.clone();
     std::thread::spawn(move || duck::run(&duck_host.duck, &*duck_host));
     let cast_host = router.clone();
