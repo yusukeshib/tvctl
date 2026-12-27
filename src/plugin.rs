@@ -53,6 +53,10 @@ pub struct Manifest {
     /// the site, its APIs and its video CDNs. Defaults to `domains`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proxy_domains: Vec<String>,
+    /// Hosts below `proxy_domains` that are reached directly: pictures, which
+    /// the home shows also while the region's tunnel is stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_domains: Vec<String>,
 }
 
 /// The file with a plugin's search scraper.
@@ -359,8 +363,11 @@ impl Plugin {
         match &manifest.region {
             Some(r) => crate::proxy::check_region(r)
                 .with_context(|| format!("plugin {}", manifest.name))?,
-            None if !manifest.proxy_domains.is_empty() => {
-                bail!("plugin {}: `proxy_domains` needs `region`", manifest.name)
+            None if !(manifest.proxy_domains.is_empty() && manifest.direct_domains.is_empty()) => {
+                bail!(
+                    "plugin {}: `proxy_domains` and `direct_domains` need `region`",
+                    manifest.name
+                )
             }
             None => {}
         }
@@ -771,6 +778,7 @@ mod tests {
         );
         assert!(load("region = \"JP\"").is_err());
         assert!(load("proxy_domains = [\"x.jp\"]").is_err());
+        assert!(load("direct_domains = [\"x.jp\"]").is_err());
         let r = Registry::load_with(None).unwrap();
         assert_eq!(
             r.get("tver").unwrap().manifest.region.as_deref(),

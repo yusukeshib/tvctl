@@ -61,6 +61,7 @@ impl Item {
                 .as_f64()
                 .filter(|d| *d > 0.0)
                 .map(f64::floor),
+            live: player["live"] == true,
             started: now,
             until: now,
             ..Item::default()
@@ -160,7 +161,8 @@ impl Recent {
         let played = kept.last.as_ref().is_some_and(|(_, playing)| *playing);
         let old = known.clone().unwrap_or_default();
         seen.watched = old.watched;
-        (seen.image, seen.live) = (old.image, old.live);
+        seen.image = old.image;
+        seen.live |= old.live;
         if same {
             seen.started = old.started;
             let since = now - old.until;

@@ -151,6 +151,7 @@ window.__tvctl = (() => {
       available_qualities: p.getAvailableQualityLevels(),
       subtitles: subs,
       audio,
+      live: !!d.isLive,
       ad_showing: p.classList.contains("ad-showing"),
       fills_window: fillsWindow(),
       logged_in: !!(window.ytcfg && ytcfg.get && ytcfg.get("LOGGED_IN")),
