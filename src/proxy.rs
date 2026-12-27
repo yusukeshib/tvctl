@@ -464,7 +464,10 @@ mod tests {
 
     #[test]
     fn direct_domains_come_before_the_proxied_ones() {
-        let tver = plugin(include_str!("../plugins/tver/plugin.toml"));
+        let tver = plugin(
+            "name = \"tver\"\ndomains = [\"tver.jp\"]\nactions = []\nregion = \"jp\"\n\
+             direct_domains = [\"statics.tver.jp\"]\n",
+        );
         let config = config(&[("jp", "socks5://127.0.0.1:1080")]);
         let script = pac([&tver], &config).unwrap();
         let direct = script.find("statics.tver.jp").unwrap();
