@@ -379,20 +379,12 @@ No command lets input through. Netflix's choice of a profile is made by tvctl (t
 for kids), and "Are you still watching?" on Netflix and YouTube is a pause: playing goes on.
 Login windows take input as usual.
 
-## Blackout
+## Mouse cursor
 
 In fullscreen, the mouse cursor hides after 10 seconds without movement.
 Moving the mouse shows it again; leaving fullscreen restores the normal cursor.
 macOS hides it only while the player's Chrome is the active app, so `open`,
 and `fullscreen` activate it.
-
-A player that has been paused or has ended for 60 seconds turns black (the
-whole window content). Moving the mouse over the window, clicking, scrolling or
-typing in it brings the picture back without passing that input to the player,
-as do playback resuming and any tvctl player command except `status`; if it stays paused, it
-turns black again after another 60 seconds. `window.blackout` in the output
-shows whether it is black now (a `screenshot` is black then too).
-`TVCTL_BLACKOUT_SECS` sets the wait when the server starts (0 turns it off).
 
 ## Chrome
 
@@ -543,8 +535,6 @@ override built-ins with the same name.
 - `TVCTL_DATA_DIR`: data directory (Chrome profile, cast, duck and proxy settings)
 - `TVCTL_PLUGIN_DIR`: external plugin directory
 - `TVCTL_CHROME`: Chrome executable
-- `TVCTL_BLACKOUT_SECS`: how long a player stays paused or ended before it
-  turns black (default 60; 0 turns blackout off)
 - `TVCTL_CAST_TRACE`: when set for `server up`, the server log records the
   cast traffic (messages to and from the YouTube app, DIAL and SSDP requests)
 

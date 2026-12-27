@@ -59,7 +59,7 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   if (window.top === window) {
     const MEDIA = ["play", "playing", "pause", "waiting", "ended", "seeked", "ratechange", "volumechange", "durationchange", "loadedmetadata"];
     for (const type of MEDIA) window.addEventListener(type, changed, true);
-    // From blackout.js, which reads the adapter: also for players without an element in the page.
+    // From watch.js, which reads the adapter: also for players without an element in the page.
     document.addEventListener("__tvctl_changed", changed);
     window.addEventListener("resize", changed);
     // The page may have been loaded anew by the site, under the home.
@@ -69,7 +69,7 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   // --- input
 
   function click(e) {
-    // A press that only removed the blackout is no click on the player.
+    // A press on the controls that ends beside them is no click on the player.
     if (!pressed) return;
     pressed = false;
     // Nothing to control yet.

@@ -655,62 +655,6 @@ fn fullscreen_cursor_idle() {
     env.ok(&["stop"]);
 }
 
-fn blackout(env: &Env) -> bool {
-    env.ok(&["status"])["window"]["blackout"]
-        .as_bool()
-        .expect("window.blackout")
-}
-
-/// A paused player turns black after `TVCTL_BLACKOUT_SECS`; playing again or a
-/// player command removes it, and the wait starts again.
-#[test]
-#[ignore = "opens windows; run with --ignored"]
-fn blackout_while_paused() {
-    let env = Env::new();
-    env.run_with_env(&["server", "up"], &[("TVCTL_BLACKOUT_SECS", "1")])
-        .unwrap();
-    open(&env, "/video/1", &[]);
-    let v = env.ok(&["pause"]);
-    assert_eq!(v["window"]["blackout"], false);
-    let wait = Duration::from_secs(10);
-    eventually("blackout while paused", wait, || blackout(&env));
-
-    // Playing removes it and keeps it off.
-    env.ok(&["play"]);
-    eventually("no blackout after play", wait, || !blackout(&env));
-    std::thread::sleep(Duration::from_millis(2500));
-    assert!(!blackout(&env), "black while playing");
-
-    // Any player command removes it; still paused, it comes back.
-    env.ok(&["pause"]);
-    eventually("blackout after pause", wait, || blackout(&env));
-    env.ok(&["seek", "+5"]);
-    eventually("no blackout after a command", wait, || !blackout(&env));
-    eventually("blackout again", wait, || blackout(&env));
-
-    // Mouse input on the overlay removes it; synthetic moves of a resting
-    // pointer (same position) do not.
-    let fire = |ty: &str, x: i32| {
-        let script = format!(
-            "document.getElementById('__tvctl_blackout').dispatchEvent(new MouseEvent('{ty}', \
-             {{bubbles: true, cancelable: true, screenX: {x}, screenY: 100}})), \
-             window.__tvctlBlackout.shown"
-        );
-        env.ok(&["__eval", &script])
-    };
-    assert_eq!(fire("mousemove", 100), json!(true));
-    assert_eq!(fire("mousemove", 101), json!(true));
-    assert_eq!(fire("mousemove", 120), json!(false));
-    eventually("blackout after the mouse", wait, || blackout(&env));
-    assert_eq!(fire("mousedown", 120), json!(false));
-
-    // A new open in the same window starts without blackout and still gets it.
-    open(&env, "/video/2", &[]);
-    let v = env.ok(&["pause"]);
-    assert_eq!(v["window"]["blackout"], false);
-    eventually("blackout in the replaced page", wait, || blackout(&env));
-}
-
 #[test]
 #[ignore = "opens windows; run with --ignored"]
 fn eval() {
@@ -861,8 +805,7 @@ fn click(env: &Env, count: u32) {
 #[ignore = "opens windows; run with --ignored"]
 fn input_control() {
     let env = Env::new();
-    env.run_with_env(&["server", "up"], &[("TVCTL_BLACKOUT_SECS", "3")])
-        .unwrap();
+    env.up();
     env.ok(&["fullscreen", "off"]);
     open(&env, "/video/1", &[]);
     env.ok(&[
@@ -892,15 +835,6 @@ fn input_control() {
     env.ok(&["play"]);
     env.ok(&["fullscreen", "off"]);
     eventually("windowed", Duration::from_secs(10), || !fullscreen());
-    assert_eq!(seen(), json!([]));
-
-    // A click on the black screen only brings the picture back.
-    env.ok(&["pause"]);
-    eventually("blackout", Duration::from_secs(10), || blackout(&env));
-    click(&env, 1);
-    assert!(!blackout(&env));
-    std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(status("state"), "paused");
     assert_eq!(seen(), json!([]));
 
     // Also after a reload.

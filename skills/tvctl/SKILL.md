@@ -110,9 +110,6 @@ that screen region. `tvctl <command> --help` describes every argument.
 - To verify what is on screen, take a screenshot rather than assuming.
   Protected (DRM) video can look black or white in screenshots and through screen
   sharing while it plays normally on the Mac's own display.
-- After 60 seconds paused or ended, the window turns black (`window.blackout`
-  is true; screenshots are black). Playing, any player command except `status`, or the user
-  moving the mouse over the window brings the picture back.
 - The site gets no mouse or keyboard input (tvctl shows
   its own control bar when the mouse moves; keys do nothing). When Netflix or YouTube
   asks "Are you still watching?", it is paused: `tvctl play` goes on.
