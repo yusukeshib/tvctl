@@ -137,9 +137,14 @@ Only YouTube offers one (`popular`, its "Sort by: Popularity"); the search
 pages of the others have no sort, and YouTube no longer sorts by upload date.
 An order a service does not offer is an error. Two services get their newest
 items first instead of the bare search order: when the query names a TVer show,
-its series comes first, followed by its episodes, newest first; when YouTube
+its series comes first, followed by its episodes, newest first (those of an
+episode number, year or title word after the name before the others:
+`tvctl search tver VIVANT 第11話`); when YouTube
 answers with a channel, up to half of the results are that channel's newest
 videos (`latest`).
+
+`total` next to `results` is the number of matches without `--limit`, where the
+service tells (TVer).
 
 Every result has `kind`, `title` and `url`. The other fields have the same name
 and format in every service, and are left out where the service's results do
@@ -329,6 +334,12 @@ tvctl airplay off
 - Settings are in `airplay.json`, the receiver's device id in
   `airplay-state.json` and its pairing key in `airplay-key.pem` in the data
   directory. `TVCTL_AIRPLAY_TRACE=1` logs the receiver's work.
+
+## Loading
+
+From `open` until the content plays, the window shows a spinner, also while the
+VPN of a regional service connects (the window opens before that). When the VPN
+fails, what the player showed before stays.
 
 ## Blackout
 

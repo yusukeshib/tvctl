@@ -20,6 +20,7 @@ use crate::blackout;
 use crate::cdp::{CLOSED_EVENT, Cdp};
 use crate::duck;
 use crate::layout::{self, Rect};
+use crate::loading;
 use crate::plugin::{AuthSite, LoginMode, Plugin};
 use crate::protocol::WindowOpts;
 use crate::proxy;
@@ -602,12 +603,17 @@ impl Backend {
     /// generation fail with `Gone::Replaced` once something else is opened.
     /// With `expect`, it only replaces content `expect` (checked under the
     /// open lock, so a concurrent `open` cannot be overwritten).
+    ///
+    /// `prepare` is what the content needs first and can take long (a VPN
+    /// tunnel). It runs with the loading cover on screen; when it fails, what
+    /// the player showed stays.
     pub fn open(
         &self,
         plugin: &Plugin,
         action: Value,
         opts: &WindowOpts,
         expect: Option<u64>,
+        prepare: impl FnOnce() -> Result<()>,
     ) -> Result<(u64, Value)> {
         let _busy = Busy::new(&self.shared);
         let _open = self.open_lock.lock().unwrap();
@@ -615,7 +621,7 @@ impl Backend {
             self.player(expect)?;
         }
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let result = self.open_inner(generation, plugin, action, opts);
+        let result = self.open_inner(generation, plugin, action, opts, prepare);
         if result.is_err() {
             // A failed open leaves no player: close the window (which may keep a
             // stream or session busy).
@@ -630,16 +636,34 @@ impl Backend {
         plugin: &Plugin,
         action: Value,
         opts: &WindowOpts,
+        prepare: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
-        if plugin.manifest.region.is_some() {
+        let regional = plugin.manifest.region.is_some();
+        let wait = if regional {
+            loading::Wait::Vpn
+        } else {
+            loading::Wait::Page
+        };
+        let url = action["url"].as_str().unwrap_or_default().to_string();
+        let plugin = Arc::new(plugin.clone());
+        let mut prepare = Some(prepare);
+        if let Ok((inst, player)) = self.player(None) {
+            show_loading(&inst, &player, wait);
+            let ready = prepare.take().expect("not run yet")();
+            if ready.is_err() {
+                let _ = evaluate(&inst, &player, loading::HIDE_SCRIPT, Duration::from_secs(2));
+            }
+            ready?;
+        }
+        if regional {
+            // May restart Chrome, which closes the player.
             self.ensure_pac(true)?;
         }
         let mut inst = self.instance()?;
-        let url = action["url"].as_str().unwrap_or_default().to_string();
-        let plugin = Arc::new(plugin.clone());
+        let new_window = inst.player().is_none();
         let player = match inst.player() {
             Some(player) => {
-                // Same window: swap the adapter and load the URL in place.
+                // Same window: swap the adapter.
                 let old = player.content.lock().unwrap().adapter_script.clone();
                 let _ = inst.cdp.call(
                     "Page.removeScriptToEvaluateOnNewDocument",
@@ -654,14 +678,19 @@ impl Backend {
                     generation,
                     last_status: Value::Null,
                 };
+                show_loading(&inst, &player, loading::Wait::Page);
                 navigate(&inst, &player, &url)?;
                 apply_window_opts(&inst, &player, opts)?;
                 player
             }
             None => {
-                // Chrome may have been restarted to open the window.
+                // The window opens before there is anything to load, so the wait
+                // is not a black (or missing) window. Chrome may have been
+                // restarted to open it.
                 let player;
-                (inst, player) = self.create_window(inst, generation, plugin, &url)?;
+                (inst, player) =
+                    self.create_window(inst, generation, plugin, &loading::page_url())?;
+                show_loading(&inst, &player, wait);
                 let mut initial = opts.clone();
                 let last = *self.last_frame.lock().unwrap();
                 if !initial.changes_geometry()
@@ -680,6 +709,12 @@ impl Backend {
                     initial.layout = Some(layout::Layout::Center);
                 }
                 apply_window_opts(&inst, &player, &initial)?;
+                focus(&inst, &player);
+                if let Some(prepare) = prepare.take() {
+                    prepare()?;
+                    show_loading(&inst, &player, loading::Wait::Page);
+                }
+                navigate(&inst, &player, &url)?;
                 player
             }
         };
@@ -696,6 +731,16 @@ impl Backend {
                 None => break,
             }
         }
+        if new_window {
+            // Going back must not lead to the empty loading page.
+            let _ = inst.cdp.call(
+                "Page.resetNavigationHistory",
+                json!({}),
+                Some(&player.session_id),
+                Duration::from_secs(5),
+            );
+        }
+        let _ = evaluate(&inst, &player, loading::HIDE_SCRIPT, Duration::from_secs(5));
         self.respond(&inst, &player, result)
     }
 
@@ -747,6 +792,13 @@ impl Backend {
         inst.cdp.call(
             "Page.addScriptToEvaluateOnNewDocument",
             json!({ "source": blackout::page_script() }),
+            Some(&session_id),
+            Duration::from_secs(5),
+        )?;
+        // The loading cover, until the page plays.
+        inst.cdp.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": loading::PAGE_SCRIPT }),
             Some(&session_id),
             Duration::from_secs(5),
         )?;
@@ -1021,8 +1073,7 @@ impl Backend {
         })();
         close_tab(&inst, &tab);
         self.shared.schedule_quit_if_unused();
-        let results = result?;
-        Ok(json!({ "service": plugin.name(), "query": query, "results": results }))
+        Ok(search_output(plugin.name(), query, result?))
     }
 
     /// The sites of `plugin` whose login cookies are in the profile.
@@ -1188,6 +1239,14 @@ fn add_adapter(inst: &Instance, session_id: &str, plugin: &Plugin) -> Result<Str
         Duration::from_secs(5),
     )?;
     Ok(r["identifier"].as_str().unwrap_or_default().to_string())
+}
+
+/// Covers the player with the loading spinner. Never fails an `open`.
+fn show_loading(inst: &Instance, player: &ChromePlayer, wait: loading::Wait) {
+    let script = loading::show_script(wait);
+    if let Err(e) = evaluate(inst, player, &script, Duration::from_secs(2)) {
+        log!("chrome: loading cover: {e:#}");
+    }
 }
 
 /// Marks a document as replaced; `wait_loaded` waits for one without the mark.
@@ -1537,9 +1596,38 @@ fn window_info(inst: &Instance, player: &ChromePlayer) -> Result<Value> {
     }))
 }
 
+/// A search's answer. `search.js` returns the results, or `{results, total}` when it
+/// knows how many there are without the limit.
+fn search_output(service: &str, query: &str, result: Value) -> Value {
+    let mut out = json!({ "service": service, "query": query });
+    match result {
+        Value::Object(mut o) if o.contains_key("results") => {
+            out["results"] = o["results"].take();
+            if let Some(total) = o.remove("total") {
+                out["total"] = total;
+            }
+        }
+        results => out["results"] = results,
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_output_with_and_without_total() {
+        let r = json!([{ "title": "a" }]);
+        assert_eq!(
+            search_output("s", "q", r.clone()),
+            json!({ "service": "s", "query": "q", "results": r })
+        );
+        assert_eq!(
+            search_output("s", "q", json!({ "results": r, "total": 36 })),
+            json!({ "service": "s", "query": "q", "results": r, "total": 36 })
+        );
+    }
 
     #[test]
     fn chrome_profile_of_a_command_line() {

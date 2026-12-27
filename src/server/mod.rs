@@ -129,7 +129,6 @@ impl player_host::Host for Router {
             .for_url(url)
             .map_err(|e| HostError::Failed(err(e)))?;
         let _use = self.use_region(plugin);
-        self.require_proxy(plugin).map_err(HostError::Failed)?;
         let action = json!({
             "action": "open",
             "url": url.as_str(),
@@ -142,7 +141,7 @@ impl player_host::Host for Router {
             ..WindowOpts::default()
         };
         self.chrome
-            .open(plugin, action, &window, expect)
+            .open(plugin, action, &window, expect, || self.prepare(plugin))
             .map_err(host_error)
     }
 
@@ -206,7 +205,6 @@ impl Router {
                     ));
                 }
                 let _use = self.use_region(plugin);
-                self.require_proxy(plugin)?;
                 let action = json!({
                     "action": "open",
                     "url": url.as_str(),
@@ -215,7 +213,7 @@ impl Router {
                     "subtitles": subtitles,
                 });
                 self.chrome
-                    .open(plugin, action, &window, None)
+                    .open(plugin, action, &window, None, || self.prepare(plugin))
                     .map(|(_, v)| v)
                     .map_err(err)
             }
@@ -421,6 +419,11 @@ impl Router {
             self.ensure_tunnel(region, (wg.port, wg.id))?;
         }
         proxy::require(plugin, &config).map_err(err)
+    }
+
+    /// What `plugin` needs before its pages load, for `Backend::open`.
+    fn prepare(&self, plugin: &Plugin) -> anyhow::Result<()> {
+        self.require_proxy(plugin).map_err(anyhow::Error::msg)
     }
 
     /// Starts `region`'s tunnel unless it runs without errors, and waits up

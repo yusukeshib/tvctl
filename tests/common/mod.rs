@@ -58,6 +58,15 @@ login_mode = "controlled"
             "name = \"limited\"\ndomains = [\"localhost\"]\nactions = [\"play\"]\n",
         )
         .unwrap();
+        // A service of a region that has no proxy: its opens fail before loading.
+        let regional = dir.path().join("plugins/regional");
+        std::fs::create_dir_all(&regional).unwrap();
+        std::fs::write(regional.join("chrome.js"), FAKE_JS).unwrap();
+        std::fs::write(
+            regional.join("plugin.toml"),
+            "name = \"regional\"\ndomains = [\"regional.example\"]\nactions = [\"play\"]\nregion = \"jp\"\nproxy_domains = [\"regional.example\"]\n",
+        )
+        .unwrap();
         Env { dir, site, data }
     }
 
