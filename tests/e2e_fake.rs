@@ -794,3 +794,42 @@ fn window_closed_by_the_user_is_forgotten() {
     assert_eq!(player(&v, "loaded"), true);
     assert_eq!(history_length(&env), 1);
 }
+
+fn cover(env: &Env) -> bool {
+    env.run(&[
+        "__eval",
+        "!!(window.__tvctlLoading && window.__tvctlLoading.shown)",
+    ])
+    .is_ok_and(|v| v.to_string().contains("true"))
+}
+
+/// A spinner covers the player from `open` until it is done.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn loading_cover() {
+    let env = Env::new();
+    env.up();
+    // In a new window, and in the existing one.
+    for _ in 0..2 {
+        std::thread::scope(|s| {
+            let open = s.spawn(|| open(&env, "/video/1?slow=1", &[]));
+            eventually("cover while loading", Duration::from_secs(20), || {
+                cover(&env)
+            });
+            if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+                let shot = std::path::Path::new(&dir).join("loading.png");
+                // Refused while the page changes.
+                eventually("screenshot", Duration::from_secs(3), || {
+                    env.run(&["screenshot", shot.to_str().unwrap()]).is_ok()
+                });
+            }
+            open.join().unwrap();
+        });
+        assert!(!cover(&env), "covered after open");
+    }
+    // What an open needs first fails: the player goes on, uncovered.
+    let e = env.err(&["open", "https://regional.example/v"]);
+    assert!(e.contains("jp"), "{e}");
+    assert_eq!(player(&env.ok(&["status"]), "state"), "playing");
+    assert!(!cover(&env), "covered after a failed open");
+}

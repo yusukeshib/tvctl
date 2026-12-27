@@ -15,6 +15,7 @@ mod client;
 mod duck;
 mod keychain;
 mod layout;
+mod loading;
 mod logging;
 mod player_host;
 mod plugin;
