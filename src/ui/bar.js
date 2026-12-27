@@ -2,9 +2,8 @@
 // the isolated world of input.js, which hands it the mouse events (the site never sees them), and it
 // only sends requests to the server, the ones the CLI sends.
 if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
-  const { T, QUALITIES, make, icon, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send } = globalThis.__tvctlUi;
+  const { T, SERVICES, QUALITIES, make, icon, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send } = globalThis.__tvctlUi;
   const HIDE_MS = 3000;
-  const SERVICES = { youtube: "YouTube", tver: "TVer", netflix: "Netflix", primevideo: "Prime Video", crunchyroll: "Crunchyroll", spotify: "Spotify", airplay: "AirPlay" };
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
   let host = null;

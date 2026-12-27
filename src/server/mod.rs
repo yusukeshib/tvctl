@@ -40,6 +40,30 @@ struct Router {
     /// Requests in progress per region (`open`, `search`, `auth login`), so a
     /// tunnel is not stopped under them.
     region_users: Arc<Mutex<BTreeMap<String, usize>>>,
+    /// The search the home shows.
+    search: Mutex<Shown>,
+    /// The URL last given to `open`, to mark its result.
+    opened: Mutex<Option<String>>,
+}
+
+/// A search, without how many results it wants.
+#[derive(Clone, PartialEq, serde::Serialize)]
+struct Asked {
+    service: String,
+    query: String,
+    kind: Option<String>,
+    site: Option<String>,
+    sort: Option<String>,
+}
+
+/// The last search and what came of it.
+#[derive(Default)]
+struct Shown {
+    /// Counts searches, so a late one does not replace a newer.
+    id: u64,
+    asked: Option<Asked>,
+    /// As in `status`; null before the first search.
+    state: Value,
 }
 
 /// A region's WireGuard tunnel.
@@ -140,6 +164,7 @@ impl player_host::Host for Router {
             fullscreen: fullscreen.then_some(Switch::On),
             ..WindowOpts::default()
         };
+        *self.opened.lock().unwrap() = None;
         self.chrome
             .open(plugin, action, &window, expect, || self.prepare(plugin))
             .map_err(host_error)
@@ -224,7 +249,8 @@ impl Router {
                 start,
                 subtitles,
             } => {
-                let (plugin, url) = self.registry.for_url(&url).map_err(err)?;
+                let asked = url;
+                let (plugin, url) = self.registry.for_url(&asked).map_err(err)?;
                 if let Some(cmd) = &plugin.manifest.opened_by {
                     return Err(format!(
                         "{} pages are not opened by URL; they open through `{cmd}`",
@@ -238,6 +264,7 @@ impl Router {
                     "start": start,
                     "subtitles": subtitles,
                 });
+                *self.opened.lock().unwrap() = Some(asked);
                 self.chrome
                     .open(plugin, action, &WindowOpts::default(), None, || {
                         self.prepare(plugin)
@@ -245,7 +272,14 @@ impl Router {
                     .map(|(_, v)| v)
                     .map_err(err)
             }
-            Request::Player { action } => self.player(action),
+            Request::Player { action } => {
+                let status = matches!(action, PlayerAction::Status);
+                let mut v = self.player(action)?;
+                if status {
+                    v["search"] = self.search.lock().unwrap().state.clone();
+                }
+                Ok(v)
+            }
             Request::Window { opts } => self.chrome.window(&opts).map_err(err),
             Request::Home { on } => self.chrome.home(on).map_err(err),
             Request::Stop => self.chrome.close(None).map_err(err),
@@ -300,24 +334,78 @@ impl Router {
                 sort,
                 limit,
             } => {
-                let plugin = self
-                    .registry
-                    .get(&service)
-                    .ok_or_else(|| format!("no plugin named {service:?}"))?;
-                let _use = self.use_region(plugin);
-                self.require_proxy(plugin)?;
-                self.chrome
-                    .search(
-                        plugin,
-                        &query,
-                        kind.as_deref(),
-                        site.as_deref(),
-                        sort.as_deref(),
-                        limit,
-                    )
-                    .map_err(err)
+                let asked = Asked {
+                    service,
+                    query,
+                    kind,
+                    site,
+                    sort,
+                };
+                self.search(&asked, limit)
             }
         }
+    }
+
+    /// Searches, and shows the search and its results on the home, over what
+    /// plays. They stay there until the next search.
+    fn search(&self, asked: &Asked, limit: usize) -> Result<Value, String> {
+        let plugin = self
+            .registry
+            .get(&asked.service)
+            .ok_or_else(|| format!("no plugin named {:?}", asked.service))?;
+        if plugin.manifest.search.is_none() {
+            return Err(format!("{} has no search", plugin.name()));
+        }
+        let id = {
+            let mut shown = self.search.lock().unwrap();
+            let mut state = json!(asked);
+            state["limit"] = json!(limit);
+            state["searching"] = json!(true);
+            // More of the same: what is there stays.
+            let more = shown.asked.as_ref() == Some(asked);
+            state["results"] = match shown.state.get_mut("results") {
+                Some(results) if more => results.take(),
+                _ => json!([]),
+            };
+            shown.id += 1;
+            shown.asked = Some(asked.clone());
+            shown.state = state;
+            shown.id
+        };
+        self.chrome.forget_open_error();
+        if let Err(e) = self.chrome.home(true) {
+            log!("showing the search: {e:#}");
+        }
+        let _use = self.use_region(plugin);
+        let result = self.require_proxy(plugin).and_then(|()| {
+            self.chrome
+                .search(
+                    plugin,
+                    &asked.query,
+                    asked.kind.as_deref(),
+                    asked.site.as_deref(),
+                    asked.sort.as_deref(),
+                    limit,
+                )
+                .map_err(err)
+        });
+        {
+            let mut shown = self.search.lock().unwrap();
+            if shown.id == id {
+                shown.state["searching"] = json!(false);
+                match &result {
+                    Ok(found) => {
+                        shown.state["results"] = found["results"].clone();
+                        if let Some(total) = found.get("total") {
+                            shown.state["total"] = total.clone();
+                        }
+                    }
+                    Err(e) => shown.state["error"] = json!(e),
+                }
+            }
+        }
+        self.chrome.changed(None);
+        result
     }
 
     /// A player command from the command line. `next`/`prev` on a cast video
@@ -359,11 +447,21 @@ impl Router {
 
     /// Runs what the user did with the mouse in the player window. The page
     /// hears of it like of any other command; only lists are answered to it.
-    fn input(&self, request: &input::Request) {
+    fn input(self: &Arc<Self>, request: &input::Request) {
         let command = match input::parse(&request.payload) {
             Ok(Request::Player {
                 action: PlayerAction::Status,
             }) => return self.chrome.changed(None),
+            // These take a while; what is pressed meanwhile does not wait for them.
+            Ok(command @ (Request::Search { .. } | Request::Open { .. })) => {
+                let (router, payload) = (self.clone(), request.payload.clone());
+                std::thread::spawn(move || {
+                    if let Err(e) = router.handle(command) {
+                        log!("input: {payload}: {e}");
+                    }
+                });
+                return;
+            }
             Ok(command) => command,
             Err(e) => return log!("input: {}: {e}", request.payload),
         };
@@ -402,6 +500,15 @@ impl Router {
                 .as_str()
                 .and_then(|s| self.registry.get(s))
                 .map_or_else(|| json!([]), |p| json!(p.manifest.actions));
+            if state["home"] == true {
+                state["search"] = self.search.lock().unwrap().state.clone();
+                state["opened"] = json!(*self.opened.lock().unwrap());
+                let services = self.registry.plugins().iter();
+                state["services"] = services
+                    .filter(|p| p.manifest.search.is_some())
+                    .map(|p| p.name())
+                    .collect();
+            }
             state["feedback"] = json!(feedback);
             if let Err(e) = self.chrome.show_state(&state) {
                 log!("showing the state: {e:#}");
@@ -751,6 +858,8 @@ pub fn run() -> Result<()> {
         proxy: Mutex::default(),
         tunnels: Arc::default(),
         region_users: Arc::default(),
+        search: Mutex::default(),
+        opened: Mutex::default(),
     });
     // Tunnels start when their region is first used.
     router.set_proxy(proxy::load(), false);

@@ -356,6 +356,11 @@ impl Backend {
         Ok(())
     }
 
+    /// The home no longer tells why the last `open` failed.
+    pub fn forget_open_error(&self) {
+        *self.home_error.lock().unwrap() = None;
+    }
+
     /// Shows the home over what plays, or takes it away. While nothing plays the
     /// home is there anyway.
     pub fn home(&self, on: bool) -> Result<Value> {

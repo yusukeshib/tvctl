@@ -907,6 +907,16 @@ mod tests {
                 vec!["fullscreen"],
                 json!({ "cmd": "window", "opts": window }),
             ),
+            (
+                vec!["search", "tver", "VIVANT", "--limit", "30"],
+                json!({ "cmd": "search", "service": "tver", "query": "VIVANT",
+                        "kind": null, "site": null, "sort": null, "limit": 30 }),
+            ),
+            (
+                vec!["open", "https://tver.jp/episodes/ep1"],
+                json!({ "cmd": "open", "url": "https://tver.jp/episodes/ep1",
+                        "start": null, "subtitles": null }),
+            ),
             (vec!["home", "on"], json!({ "cmd": "home", "on": true })),
             (vec!["home", "off"], json!({ "cmd": "home", "on": false })),
             (vec!["stop"], json!({ "cmd": "stop" })),

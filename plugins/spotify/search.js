@@ -94,7 +94,8 @@ for (const a of links()) {
         .filter((s, i, all) => s && all.indexOf(s) === i)
         .join(", ")
     : "";
-  results.push({ kind: type, title, url, ...(by ? { by } : {}), ...details(type, row) });
+  const image = row?.querySelector("img")?.src;
+  results.push({ kind: type, title, url, ...(by ? { by } : {}), ...details(type, row), ...(/^https:/.test(image ?? "") ? { image } : {}) });
   if (results.length >= limit) break;
 }
 if (results.length === 0 && document.querySelector('[data-testid="login-button"]') && !document.querySelector("main"))
