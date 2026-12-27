@@ -536,13 +536,18 @@ impl Backend {
         Some((inst, window))
     }
 
-    /// The window; waits for it while it is being made.
+    /// The window; waits for it while it is being made, but not for the rest of
+    /// an `open` that makes it.
     fn window_now(&self) -> Result<(Arc<Instance>, Arc<ChromePlayer>)> {
-        if let Some(shown) = self.shown() {
-            return Ok(shown);
+        loop {
+            if let Some(shown) = self.shown() {
+                return Ok(shown);
+            }
+            if let Ok(_open) = self.open_lock.try_lock() {
+                return self.ensure_window();
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        let _open = self.open_lock.lock().unwrap();
-        self.ensure_window()
     }
 
     /// The window, if it plays content `expect` (any content when None).

@@ -444,6 +444,8 @@ fn window() {
     eventually("fullscreen off", Duration::from_secs(5), || {
         fullscreen() == false
     });
+    // Its way back out of fullscreen is animated.
+    std::thread::sleep(Duration::from_secs(2));
     assert_frame(&env.ok(&["status"]), (x, y, hw, h), "left again");
     env.ok(&["stop"]);
 }
