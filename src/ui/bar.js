@@ -1,20 +1,16 @@
 // Control bar: shown over the player while the mouse moves, the same for every service. It lives in
 // the isolated world of input.js, which hands it the mouse events (the site never sees them), and it
-// only sends requests to the server, the ones the CLI sends. Built without innerHTML and style
-// elements, which a site's security policy may refuse.
+// only sends requests to the server, the ones the CLI sends.
 if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
-  const ICONS = __TVCTL_ICONS__;
-  const CSS = __TVCTL_CSS__;
+  const { ja, T, make, icon, face, fullscreenFace, layer, middle } = globalThis.__tvctlUi;
   const HIDE_MS = 3000;
   const POLL_MS = 1000;
-  const ja = (navigator.language || "").toLowerCase().startsWith("ja");
-  const T = (en, jp) => (ja ? jp : en);
   const SERVICES = { youtube: "YouTube", tver: "TVer", netflix: "Netflix", primevideo: "Prime Video", crunchyroll: "Crunchyroll", spotify: "Spotify", airplay: "AirPlay" };
   const QUALITIES = { highres: "4320p", hd2160: "2160p", hd1440: "1440p", hd1080: "1080p", hd720: "720p", large: "480p", medium: "360p", small: "240p", tiny: "144p", auto: T("Auto", "自動") };
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
   let host = null;
-  let shadow = null;
+  let root = null;
   const el = {};
   let data = null; // the last answer: { service, player, window, actions }
   let at = 0; // when it came
@@ -22,58 +18,20 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
   let timer = null;
   let lastMove = 0;
   let pointer = null;
-  let over = null;
   let drag = null; // { slider, to }
   let menu = null; // the action whose menu is open
   let error = null;
 
   const send = (request) => {
     waiting = true;
-    globalThis.__tvctlInputSend(JSON.stringify(request));
+    globalThis.__tvctlUi.send(request);
   };
   const act = (action) => send({ do: "player", action });
 
-  function make(tag, cls, children = [], act) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (act) e.dataset.act = act;
-    e.append(...children);
-    return e;
-  }
-  function icon(name) {
-    const NS = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(NS, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    for (const [tag, attrs] of ICONS[name]) {
-      const part = document.createElementNS(NS, tag);
-      for (const [k, v] of Object.entries(attrs)) part.setAttribute(k, v);
-      svg.append(part);
-    }
-    return svg;
-  }
-  const button = (name, act, label, cls = "") => {
-    const b = make("div", `button ${cls}`, [icon(name)], act);
-    b.setAttribute("role", "button");
-    b.setAttribute("aria-label", label);
-    el[act] = b;
-    return b;
-  };
-  function face(b, name, label) {
-    if (b.dataset.icon !== name) b.replaceChildren(icon(name));
-    b.dataset.icon = name;
-    b.setAttribute("aria-label", label);
-  }
+  const button = (name, act, label, cls) => (el[act] = globalThis.__tvctlUi.button(name, act, label, cls));
   const slider = (act) => (el[act] = make("div", "slider", [make("i"), make("u")], act));
 
   function build() {
-    host = document.createElement("div");
-    host.id = "__tvctl_bar";
-    if ("popover" in host) host.popover = "manual";
-    host.style.cssText = ["position:fixed", "inset:0", "width:100vw", "height:100vh", "max-width:none", "max-height:none", "margin:0", "padding:0", "border:0", "background:transparent", "overflow:hidden", "pointer-events:none", "display:block", "z-index:2147483646"].map((d) => d + " !important").join(";");
-    shadow = host.attachShadow({ mode: "closed" });
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS);
-    shadow.adoptedStyleSheets = [sheet];
     el.title = make("div", "title");
     el.sub = make("div", "sub");
     el.now = make("span", "time");
@@ -81,7 +39,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     el.line = make("div", "seek", [el.now, slider("position"), el.end]);
     el.volumes = make("div", "volume", [button("volume-2", "mute", ""), slider("volume")]);
     const row = make("div", "row", [
-      make("div", "group", [button("square", "stop", T("Stop", "停止"))]),
+      make("div", "group", [button("house", "stop", T("Home", "ホーム"))]),
       make("div", "group mid", [
         button("skip-back", "previous", T("Previous", "前へ")),
         button("rotate-ccw", "back", T("Back 10 s", "10秒戻す")),
@@ -101,7 +59,8 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     el.menu = make("div", "menu");
     el.menu.hidden = true;
     el.ui = make("div", "ui", [make("div", "bar", [make("div", "", [el.title, el.sub]), el.line, row]), el.menu]);
-    shadow.append(el.ui);
+    root = layer("__tvctl_bar", el.ui);
+    host = root.host;
   }
 
   const clock = (s) => {
@@ -124,7 +83,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     const playing = p.state === "playing" || p.state === "buffering";
     face(el.toggle, playing ? "pause" : "play", playing ? T("Pause", "一時停止") : T("Play", "再生"));
     const full = !!(data.window && data.window.fullscreen);
-    face(el.fullscreen, full ? "minimize" : "maximize", full ? T("Leave fullscreen", "全画面を終了") : T("Fullscreen", "全画面"));
+    fullscreenFace(el.fullscreen, full);
     const muted = !!p.muted || p.volume === 0;
     face(el.mute, muted ? "volume-x" : "volume-2", p.muted ? T("Unmute", "ミュート解除") : T("Mute", "ミュート"));
     el.toggle.hidden = !can("toggle");
@@ -244,26 +203,17 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
       act({ action: "volume", level: p.volume, muted: false });
     }
   }
-  function hit(e) {
-    if (!shown() || e.target !== host) return null;
-    const found = shadow.elementFromPoint(e.clientX, e.clientY);
-    return found && found.closest("[data-act]");
-  }
+  const hit = (e) => (shown() ? root.hit(e) : null);
 
   /// Takes a mouse event; whether it belongs to the bar.
   function handle(e) {
     if (e.type === "pointermove") {
-      // Not the moves a still mouse gets when something changes under it.
+      // Not the moves a still mouse gets when something changes under it, nor the first one in a new page.
       const next = [e.screenX, e.screenY];
-      if (!pointer || next[0] !== pointer[0] || next[1] !== pointer[1]) show();
+      if (pointer && (next[0] !== pointer[0] || next[1] !== pointer[1])) show();
       pointer = next;
       if (drag) drag.to = share(drag.slider, e);
-      const target = hit(e);
-      if (target !== over) {
-        if (over) over.classList.remove("over");
-        if (target) target.classList.add("over");
-        over = target;
-      }
+      if (host) root.hover(e);
       if (drag) draw();
     } else if (e.type === "pointerdown" && e.button === 0 && e.target === host && data) {
       const target = hit(e);
@@ -302,7 +252,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
   }
   function tick() {
     const idle = Date.now() - lastMove;
-    if (!drag && !menu && idle > HIDE_MS && !over) return hide();
+    if (!drag && !menu && idle > HIDE_MS && !root.over) return hide();
     // Left alone on a button or with an open menu, it still goes.
     if (!drag && idle > HIDE_MS * 5) return hide();
     if (!waiting && Date.now() - at > POLL_MS) send({ do: "status" });
@@ -328,9 +278,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
   /// Middle of a control, for the tests.
   function where(name) {
     const e = name.startsWith("item:") ? [...el.menu.querySelectorAll(".item")].find((i) => i.dataset.value === name.slice(5)) : el[name];
-    if (!e || e.hidden || !el.ui.classList.contains("on")) return null;
-    const r = e.getBoundingClientRect();
-    return r.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
+    return el.ui && el.ui.classList.contains("on") ? middle(e) : null;
   }
   return { handle, show, answer, where };
 })();

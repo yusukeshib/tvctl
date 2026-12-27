@@ -137,6 +137,14 @@ login_mode = "controlled"
         self.ok(&["server", "up"]);
     }
 
+    /// `up` with a window that is not fullscreen, as if the user had left it so.
+    pub fn up_windowed(&self) {
+        std::fs::create_dir_all(&self.data).unwrap();
+        let saved = r#"{"fullscreen":false,"frame":null}"#;
+        std::fs::write(self.data.join("window.json"), saved).unwrap();
+        self.up();
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("{}{path}", self.site)
     }

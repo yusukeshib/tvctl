@@ -85,7 +85,7 @@ tvctl window --layout bottom-right --size 480x270   # anchored to a corner
 tvctl window --size 1280x720 --position 100,50
 tvctl fullscreen                     # toggle (or on/off)
 tvctl screenshot shot.png            # PNG of the player window, even when covered
-tvctl stop                           # ends playback, closes the window
+tvctl stop                           # ends playback, shows the home
 
 tvctl search youtube 日本 ニュース ライブ          # => {"results": [{"kind", "title", "url", ...}]}
 tvctl search spotify 宇多田ヒカル --kind track --limit 5
@@ -117,13 +117,13 @@ tvctl proxy import jp proton-jp.conf   # TVer's hosts go through a VPN server in
 tvctl proxy status / tvctl proxy remove jp
 ```
 
-There is one player window. `open` opens it if there is none; otherwise the URL
-replaces what it shows. `open` leaves the window as it is: `tvctl fullscreen` and
-`tvctl window` change that, also for the next window and after a restart (the
-first window is fullscreen). Player commands take no id: they act on that
-window. With no window open they fail (`no player is open`). `fullscreen on` and
-`off` then set how the next window opens. After `stop`, it opens where the last
-one was.
+There is one player window, and it is there as long as the server runs: closed or
+crashed, it comes back at once. While nothing plays (after `server up` and `stop`,
+or when an `open` failed) it shows the home. `open` replaces what it shows and leaves
+the window as it is: `tvctl fullscreen` and `tvctl window` change that, also after a
+restart (the first time, it is fullscreen). Player commands take no id: they act on
+that window. While nothing plays they fail (`nothing is playing`), except `status`,
+whose `player` is then null. `stop` during an `open` cancels it.
 
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`
@@ -170,9 +170,7 @@ Netflix search picks the first non-Kids profile when Netflix asks who is watchin
 
 Player, `search`, `auth` and `cast code` commands need the background server. Start it
 with `tvctl server up`; it keeps running, with or without a player, until
-`tvctl server down`, which closes the player and quits tvctl's Chrome.
-tvctl's Chrome also quits (and leaves the Dock) a minute after the player
-window closes; the next `open` starts it again.
+`tvctl server down`, which closes the window and quits tvctl's Chrome.
 Nothing else starts or stops it: without a server those commands fail with
 an error telling you to run `tvctl server up`.
 `tvctl server status` shows its state and what the player shows.
@@ -221,8 +219,8 @@ is down, they fail instead of connecting from your real location.
   WireGuard handshake within 15 seconds.
 - Chrome reads proxy settings when it starts. After `proxy set`, `import` or `remove`,
   `proxy status` shows `chrome_uses_current: false` until it restarts: the next
-  `open` of a regional service restarts it (closing the player), and `search`
-  or `auth login` of one restart it when no player is open.
+  `open` of a regional service restarts it (stopping what plays), and `search`
+  or `auth login` of one restart it while nothing plays.
 - `proxy set` or `remove` of a region that used `import` deletes its config
   from the keychain.
 - The built-in tunnel handles TCP over IPv4 (what Chrome sends through a SOCKS5
@@ -309,7 +307,7 @@ tvctl cast off
 `tvctl airplay on` makes this Mac an AirPlay receiver: iPhones, iPads and Macs
 on the same network list it (as `tvctl (<computer name>)`, or `--name`) in
 Screen Mirroring. The mirrored screen and its sound play in the player window
-(replacing what it shows); stopping mirroring on the device closes it. Audio
+(replacing what it shows); stopping mirroring on the device leads to the home. Audio
 AirPlay (music) plays there too. Playback is controlled on the device;
 `volume`, `mute`, `window`, `fullscreen`, `screenshot` and `duck` work as for
 other services, and the device's volume applies on top. Opening something
@@ -337,15 +335,14 @@ tvctl airplay off
 ## Loading
 
 From `open` until the content plays, the window shows a spinner, also while the
-VPN of a regional service connects (the window opens before that). When the VPN
-fails, what the player showed before stays.
+VPN of a regional service connects. When the VPN fails, what played before goes on.
 
 ## Mouse and keyboard
 
 The site in the player window gets no mouse or keyboard input. tvctl takes it
 and shows its own control bar, the same in every service: move the mouse to see it.
 It has the position, previous / next, 10 seconds back / forward, volume,
-subtitles, audio, speed, quality, fullscreen and stop, as far as the service
+subtitles, audio, speed, quality, fullscreen and home (which stops), as far as the service
 supports them. A click beside the bar is play / pause.
 
 Everything else, keys included, is ignored, except a click on an ad's skip button and the macOS
@@ -385,7 +382,8 @@ fails, without starting a server, when it cannot use the login keychain.
 
 `auth login` opens the login page in a plain Chrome (not controlled, because
 Google refuses sign-in in automated browsers) on tvctl's profile. Sign in, then
-quit that Chrome with Cmd+Q; tvctl then checks the login cookies.
+quit that Chrome with Cmd+Q; tvctl then checks the login cookies. The player window
+is gone meanwhile (one Chrome per profile) and comes back afterwards.
 
 ## Services
 

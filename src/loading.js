@@ -69,6 +69,7 @@ if (window.top === window && !window.__tvctlLoading) window.__tvctlLoading = (()
     attach();
   }
 
-  show("loading", true);
+  // Not on tvctl's own empty page (the home), where the server shows it when something is opened.
+  if (location.protocol !== "data:") show("loading", true);
   return { get shown() { return shown; }, show, hide };
 })();

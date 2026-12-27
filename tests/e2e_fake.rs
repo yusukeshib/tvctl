@@ -56,6 +56,38 @@ fn history_length(env: &Env) -> u64 {
     env.ok(&["__eval", "history.length"]).as_u64().unwrap()
 }
 
+/// Whether the window shows the home.
+fn at_home(env: &Env) -> bool {
+    env.run(&["__eval", "location.protocol"])
+        .is_ok_and(|v| v == "data:")
+}
+
+/// Middle of a control of the bar or the home (`ui`), if it is shown.
+fn place(env: &Env, ui: &str, name: &str) -> Option<(f64, f64)> {
+    let tree = env.run(&["__cdp", "Page.getFrameTree", "{}"]).ok()?;
+    let frame = &tree["frameTree"]["frame"]["id"];
+    let params = json!({ "frameId": frame, "worldName": "tvctl" }).to_string();
+    let world = env
+        .run(&["__cdp", "Page.createIsolatedWorld", &params])
+        .ok()?;
+    let params = json!({
+        "expression": format!("globalThis.{ui} && {ui}.where({})", json!(name)),
+        "contextId": world["executionContextId"],
+        "returnByValue": true,
+    })
+    .to_string();
+    let r = env.run(&["__cdp", "Runtime.evaluate", &params]).ok()?;
+    let v = &r["result"]["value"];
+    Some((v[0].as_f64()?, v[1].as_f64()?))
+}
+
+fn mouse(env: &Env, ty: &str, x: f64, y: f64) {
+    let button = if ty == "mouseMoved" { "none" } else { "left" };
+    let params = json!({ "type": ty, "x": x, "y": y, "button": button, "clickCount": 1 });
+    // The page may be replaced before the button is released.
+    let _ = env.run(&["__cdp", "Input.dispatchMouseEvent", &params.to_string()]);
+}
+
 fn no_player(env: &Env) -> bool {
     env.ok(&["server", "status"])["player"].is_null()
 }
@@ -140,17 +172,17 @@ fn commands_do_not_start_the_server() {
     env.ok(&["cast", "off"]);
 }
 
-/// Opening and closing the player never stops the server, even when the user
-/// closes the window.
+/// Playing and stopping never stops the server, even when the user closes the
+/// window.
 #[test]
 #[ignore = "opens windows; run with --ignored"]
 fn server_stays_up_without_a_player() {
     let env = Env::new();
     env.up();
     open(&env, "/video/1", &[]);
-    assert_eq!(env.ok(&["stop"]), json!({ "closed": true }));
+    assert_eq!(env.ok(&["stop"]), json!({ "stopped": true }));
     std::thread::sleep(Duration::from_millis(1500));
-    assert!(running(&env), "stopped after close");
+    assert!(running(&env), "ended after stop");
     // The fake login page closes its own window, as a user closing it would.
     let _ = env.run(&["open", &env.url("/login")]);
     eventually("the window closed", Duration::from_secs(15), || {
@@ -204,8 +236,8 @@ fn open_errors() {
         env.err(&["open", &url, "--start", "later"])
             .contains("invalid time")
     );
-    // An open whose adapter fails leaves no player (its window is closed),
-    // also when it replaced what the window showed.
+    // An open whose adapter fails leads to the home, also when it replaced
+    // what the window showed.
     for _ in 0..2 {
         let e = env.err(&["open", &env.url("/v?fail=1")]);
         assert!(e.contains("fake open failure"), "{e}");
@@ -213,17 +245,9 @@ fn open_errors() {
         open(&env, "/video/1", &[]);
     }
     env.ok(&["stop"]);
-    for cmd in [
-        vec!["status"],
-        vec!["play"],
-        vec!["seek", "10"],
-        vec!["window", "--layout", "left"],
-        vec!["screenshot", "/tmp/x.png"],
-        vec!["stop"],
-        vec!["__eval", "1"],
-    ] {
+    for cmd in [vec!["play"], vec!["seek", "10"], vec!["unlock"]] {
         let e = env.err(&cmd);
-        assert!(e.contains("no player is open"), "{cmd:?}: {e}");
+        assert!(e.contains("nothing is playing"), "{cmd:?}: {e}");
     }
 }
 
@@ -315,8 +339,8 @@ fn playback() {
     assert!(is_png(&shot), "screenshot is not a PNG");
 
     // close
-    assert_eq!(env.ok(&["stop"]), json!({ "closed": true }));
-    assert!(env.err(&["status"]).contains("no player is open"));
+    assert_eq!(env.ok(&["stop"]), json!({ "stopped": true }));
+    assert!(env.ok(&["status"])["player"].is_null());
     assert!(no_player(&env));
 }
 
@@ -325,8 +349,7 @@ fn playback() {
 #[ignore = "opens windows; run with --ignored"]
 fn window() {
     let env = Env::new();
-    env.up();
-    env.ok(&["fullscreen", "off"]);
+    env.up_windowed();
     let v = open(&env, "/video/1", &[]);
     // Default window: 960x540 video area, centered.
     assert_eq!(f(&v["window"]["size"]["width"]), 960.0);
@@ -409,10 +432,11 @@ fn window() {
     std::thread::sleep(Duration::from_secs(1));
     open(&env, "/video/3", &[]);
     assert_eq!(fullscreen(), true);
-    // So does the next window.
+    // So does the home, and what plays next.
     env.ok(&["stop"]);
+    assert_eq!(fullscreen(), true);
     open(&env, "/video/4", &[]);
-    eventually("a new window fullscreen", Duration::from_secs(5), || {
+    eventually("still fullscreen", Duration::from_secs(5), || {
         fullscreen() == true
     });
     std::thread::sleep(Duration::from_secs(1));
@@ -429,8 +453,7 @@ fn window() {
 #[ignore = "opens windows; run with --ignored"]
 fn open_replaces_content_in_the_same_window() {
     let env = Env::new();
-    env.up();
-    env.ok(&["fullscreen", "off"]);
+    env.up_windowed();
     open(&env, "/video/1", &[]);
     let a = env.ok(&["window", "--size", "640x360", "--position", "100,120"]);
     assert_eq!(history_length(&env), 1);
@@ -465,12 +488,12 @@ fn open_replaces_content_in_the_same_window() {
             .is_ok_and(|v| v["player"]["title"] == "Fake video")
     });
 
-    // After `stop`, the next window opens where the last one was.
+    // After `stop`, the home is in the same place, and so is what plays next.
     let placed = env.ok(&["window", "--size", "500x300", "--position", "50,70"]);
     env.ok(&["stop"]);
     let d = open(&env, "/video/4", &[]);
     assert_eq!(history_length(&env), 1);
-    assert_frame(&d, frame(&placed), "reopened where the last window was");
+    assert_frame(&d, frame(&placed), "in its place after the home");
 }
 
 #[test]
@@ -586,8 +609,7 @@ fn duck_hook_scales_media_volume_invisibly() {
 #[ignore = "opens an isolated Chrome window"]
 fn fullscreen_cursor_idle() {
     let env = Env::new();
-    env.up();
-    env.ok(&["fullscreen", "off"]);
+    env.up_windowed();
     open(&env, "/video/1", &[]);
     let hidden = || {
         env.ok(&[
@@ -748,9 +770,10 @@ fn login() {
 
 #[test]
 #[ignore = "opens windows; run with --ignored"]
-fn window_closed_by_the_user_is_forgotten() {
+fn window_closed_by_the_user_comes_back() {
     let env = Env::new();
-    env.up();
+    env.up_windowed();
+    let placed = env.ok(&["window", "--size", "640x360", "--position", "100,120"]);
     // The fake login page closes its own window, as a user closing it would.
     // The page may close before `open` finishes, so its result is not checked.
     let _ = env.run(&["open", &env.url("/login")]);
@@ -759,8 +782,18 @@ fn window_closed_by_the_user_is_forgotten() {
         Duration::from_secs(10),
         || no_player(&env),
     );
-    assert!(env.err(&["status"]).contains("no player is open"));
-    // The next open makes a new window.
+    assert!(env.ok(&["status"])["player"].is_null());
+    // The home, in the same place.
+    eventually("the home", Duration::from_secs(10), || at_home(&env));
+    assert_frame(&env.ok(&["status"]), frame(&placed), "the new window");
+    // Also when Chrome quits.
+    let _ = env.run(&["__cdp", "Browser.close", "{}"]);
+    std::thread::sleep(Duration::from_secs(2));
+    eventually(
+        "the home after Chrome quit",
+        Duration::from_secs(20),
+        || at_home(&env),
+    );
     let v = open(&env, "/video/1", &[]);
     assert_eq!(player(&v, "loaded"), true);
     assert_eq!(history_length(&env), 1);
@@ -888,36 +921,10 @@ fn input_control() {
 #[ignore = "opens windows; run with --ignored"]
 fn control_bar() {
     let env = Env::new();
-    env.up();
-    env.ok(&["fullscreen", "off"]);
+    env.up_windowed();
     open(&env, "/video/1", &[]);
-    let mouse = |ty: &str, x: f64, y: f64| {
-        let buttons = if ty == "mouseMoved" { "none" } else { "left" };
-        let params = json!({ "type": ty, "x": x, "y": y, "button": buttons, "clickCount": 1 });
-        // Stop closes the window before the button is released.
-        let _ = env.run(&["__cdp", "Input.dispatchMouseEvent", &params.to_string()]);
-    };
-    let place = |name: &str| -> Option<(f64, f64)> {
-        let tree = env.ok(&["__cdp", "Page.getFrameTree", "{}"]);
-        let world = env.ok(&[
-            "__cdp",
-            "Page.createIsolatedWorld",
-            &json!({ "frameId": tree["frameTree"]["frame"]["id"], "worldName": "tvctl" })
-                .to_string(),
-        ]);
-        let r = env.ok(&[
-            "__cdp",
-            "Runtime.evaluate",
-            &json!({
-                "expression": format!("__tvctlBar.where({})", json!(name)),
-                "contextId": world["executionContextId"],
-                "returnByValue": true,
-            })
-            .to_string(),
-        ]);
-        let v = &r["result"]["value"];
-        Some((v[0].as_f64()?, v[1].as_f64()?))
-    };
+    let mouse = |ty: &str, x: f64, y: f64| mouse(&env, ty, x, y);
+    let place = |name: &str| place(&env, "__tvctlBar", name);
     let wait = Duration::from_secs(5);
     let press = |name: &str| {
         mouse("mouseMoved", 300.0, 200.0);
@@ -978,5 +985,57 @@ fn control_bar() {
     // A service without an action has no button for it.
     open(&env, "/v", &[]);
     press("stop");
-    eventually("stopped", wait, || no_player(&env));
+    eventually("the home", wait, || no_player(&env) && at_home(&env));
+}
+
+/// The window is there from `server up` on and shows the home while nothing plays.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn home() {
+    let env = Env::new();
+    env.up_windowed();
+    let v = env.ok(&["status"]);
+    assert!(v["service"].is_null() && v["player"].is_null(), "{v}");
+    assert!(at_home(&env));
+    // Nothing to stop is fine.
+    assert_eq!(env.ok(&["stop"]), json!({ "stopped": true }));
+
+    // Its fullscreen button.
+    let wait = Duration::from_secs(10);
+    let fullscreen = || env.ok(&["status"])["window"]["fullscreen"] == true;
+    let press = |name: &str| {
+        eventually(name, wait, || place(&env, "__tvctlHome", name).is_some());
+        let (x, y) = place(&env, "__tvctlHome", name).unwrap();
+        for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            mouse(&env, ty, x, y);
+        }
+    };
+    eventually("windowed", wait, || !fullscreen());
+    std::thread::sleep(Duration::from_secs(1));
+    press("fullscreen");
+    eventually("fullscreen", wait, fullscreen);
+    std::thread::sleep(Duration::from_secs(1));
+    press("fullscreen");
+    eventually("windowed", wait, || !fullscreen());
+
+    // What fails to open is told there.
+    assert!(env.err(&["open", &env.url("/v?fail=1")]).contains("fake"));
+    assert!(at_home(&env));
+    eventually("the error", wait, || {
+        place(&env, "__tvctlHome", "error").is_some()
+    });
+    if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+        let shot = std::path::Path::new(&dir).join("home.png");
+        env.ok(&["screenshot", shot.to_str().unwrap()]);
+    }
+
+    // `stop` while something opens cancels it.
+    std::thread::scope(|s| {
+        let open = s.spawn(|| env.run(&["open", &env.url("/video/1?slow=1")]));
+        eventually("opening", wait, || !no_player(&env));
+        env.ok(&["stop"]);
+        let e = open.join().unwrap().unwrap_err();
+        assert!(e.contains("stopped while opening"), "{e}");
+    });
+    assert!(no_player(&env) && at_home(&env));
 }

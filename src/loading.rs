@@ -22,14 +22,3 @@ pub fn show_script(wait: Wait) -> String {
     };
     format!("{PAGE_SCRIPT}\nwindow.__tvctlLoading.show({kind:?}, false);")
 }
-
-/// A page with only the cover, for a window that has nothing to load yet.
-pub fn page_url() -> String {
-    use base64::Engine;
-    let html = "<!doctype html><meta charset=utf-8><title>tvctl</title>\
-                <style>html{background:#000}</style>";
-    format!(
-        "data:text/html;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(html)
-    )
-}

@@ -3,6 +3,12 @@
 * { box-sizing: border-box; margin: 0; }
 .ui { position: absolute; inset: 0; color: #fff; font-family: -apple-system, system-ui, "Hiragino Sans", sans-serif; font-size: var(--m); line-height: 1.35; opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; user-select: none; }
 .ui.on { opacity: 1; visibility: visible; }
+.home { background: #000; pointer-events: auto; }
+.middle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1vh; }
+.middle .title { color: var(--dim); }
+.middle .sub { max-width: 80%; }
+/* The same place as the last button of the bar. */
+.corner { position: absolute; right: 4vh; bottom: 3.6vh; }
 .bar { position: absolute; inset: auto 0 0; padding: 14vh 4vh 2.4vh; background: linear-gradient(transparent, #000000e0); }
 .bar > div:not(.space), .menu { pointer-events: auto; }
 .title { font-size: var(--l); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

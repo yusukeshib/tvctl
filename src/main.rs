@@ -42,9 +42,9 @@ Play videos and music (YouTube, Spotify, Netflix, Prime Video, ...) in a window 
 
 Workflow:
   1. `tvctl open <URL>` plays the URL in the player window. There is one player
-     window: it opens if there is none; otherwise the URL replaces what it shows.
+     window, open as long as the server runs; the URL replaces what it shows.
   2. Control it with `tvctl <command> ...` (no id: commands act on the player).
-  3. `tvctl stop` ends playback and closes the window.
+  3. `tvctl stop` ends playback and shows the home.
   Player and auth commands need the background server: start it once with
   `tvctl server up` and stop it with `tvctl server down`. Nothing else starts
   or stops it; commands that need it fail while it is not running.
@@ -59,7 +59,8 @@ Output:
   except `config <shell>`, which prints shell code for eval.
   Player commands (open, status, play, seek, ...) print:
     {\"service\": \"youtube\", \"player\": {...}, \"window\": {...}}
-  With no player window open, player commands (including status) fail.
+  While nothing plays, the window shows the home and player commands fail;
+  status then has a null player.
   `player` comes from the plugin. Common fields: `state` (\"playing\", \"paused\",
   \"buffering\", \"ended\", \"unstarted\", \"cued\"), `title`, `current_time` and
   `duration` (seconds), `volume` (0-100), `muted`, `playback_rate`, `subtitles`,
@@ -100,7 +101,7 @@ struct Cli {
 enum Cmd {
     /// Play a URL in the player window; prints the player's status.
     ///
-    /// There is one player window: it opens if there is none, otherwise the URL
+    /// There is one player window, open as long as the server runs; the URL
     /// replaces what it shows. The window stays as it is, fullscreen or not (see
     /// `tvctl fullscreen` and `tvctl window`). The plugin is chosen by the URL's
     /// domain (see `tvctl plugins`). Fails unless the background server is
@@ -205,7 +206,7 @@ enum Cmd {
     Unlock,
     /// Take mouse and keyboard input again after `unlock`.
     Lock,
-    /// End playback and close the player window.
+    /// End playback and show the home.
     Stop,
     /// Search a service (see `tvctl plugins` for which have search) and print
     /// results with URLs for `tvctl open`. Runs in a hidden tab of tvctl's Chrome
@@ -369,7 +370,7 @@ enum AirplayCmd {
     ///
     /// Devices on the same network then list this Mac in Screen Mirroring.
     /// Mirroring plays in the player window, replacing what it shows, and
-    /// stopping it on the device closes the window. Audio AirPlay (music) plays
+    /// stopping it on the device leads to the home. Audio AirPlay (music) plays
     /// too. Playback is controlled on the device; `volume`, `mute`, `window`,
     /// `fullscreen`, `screenshot` and `duck` work as for other services.
     On {

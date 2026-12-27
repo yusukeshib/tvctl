@@ -1,0 +1,80 @@
+// Parts shared by the control bar and the home. They live in the isolated world of input.js, so the
+// site can neither see nor call them. Built without innerHTML and style elements, which a site's
+// security policy may refuse.
+if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
+  const ICONS = __TVCTL_ICONS__;
+  const CSS = __TVCTL_CSS__;
+  const ja = (navigator.language || "").toLowerCase().startsWith("ja");
+  const T = (en, jp) => (ja ? jp : en);
+
+  function make(tag, cls, children = [], act) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (act) e.dataset.act = act;
+    e.append(...children);
+    return e;
+  }
+  function icon(name) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    for (const [tag, attrs] of ICONS[name]) {
+      const part = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) part.setAttribute(k, v);
+      svg.append(part);
+    }
+    return svg;
+  }
+  function button(name, act, label, cls = "") {
+    const b = make("div", `button ${cls}`, [icon(name)], act);
+    b.setAttribute("role", "button");
+    b.setAttribute("aria-label", label);
+    return b;
+  }
+  function face(b, name, label) {
+    if (b.dataset.icon !== name) b.replaceChildren(icon(name));
+    b.dataset.icon = name;
+    b.setAttribute("aria-label", label);
+  }
+  const fullscreenFace = (b, on) =>
+    face(b, on ? "minimize" : "maximize", on ? T("Leave fullscreen", "全画面を終了") : T("Fullscreen", "全画面"));
+
+  // A layer over the whole window; `hover` gives the control under the mouse and lights it.
+  function layer(id, content) {
+    const host = document.createElement("div");
+    host.id = id;
+    if ("popover" in host) host.popover = "manual";
+    host.style.cssText = ["position:fixed", "inset:0", "width:100vw", "height:100vh", "max-width:none", "max-height:none", "margin:0", "padding:0", "border:0", "background:transparent", "overflow:hidden", "pointer-events:none", "display:block", "z-index:2147483646"].map((d) => d + " !important").join(";");
+    const shadow = host.attachShadow({ mode: "closed" });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS);
+    shadow.adoptedStyleSheets = [sheet];
+    shadow.append(content);
+    let over = null;
+    const hit = (e) => {
+      if (e.target !== host) return null;
+      const found = shadow.elementFromPoint(e.clientX, e.clientY);
+      return found && found.closest("[data-act]");
+    };
+    return {
+      host,
+      hit,
+      get over() { return over; },
+      hover(e) {
+        const target = hit(e);
+        if (target === over) return;
+        if (over) over.classList.remove("over");
+        if (target) target.classList.add("over");
+        over = target;
+      },
+    };
+  }
+  /// Middle of a visible element, for the tests.
+  function middle(e) {
+    if (!e || e.hidden) return null;
+    const r = e.getBoundingClientRect();
+    return r.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
+  }
+  const send = (request) => globalThis.__tvctlInputSend(JSON.stringify(request));
+  return { ja, T, make, icon, button, face, fullscreenFace, layer, middle, send };
+})();
