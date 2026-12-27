@@ -347,6 +347,8 @@ VPN of a regional service connects. When the VPN fails, what played before goes 
 
 The site in the player window gets no mouse or keyboard input. tvctl takes it
 and shows its own control bar, the same in every service: move the mouse to see it.
+Nor does the site notice the mouse over it, so nothing of its own opens; only an ad's skip
+button is left to it. YouTube's channel logo, cards and end screen are hidden.
 It has the position, previous / next, 10 seconds back / forward, volume,
 subtitles, audio, speed, quality, fullscreen and home, as far as the service
 supports them. A click beside the bar is play / pause.
