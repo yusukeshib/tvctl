@@ -74,8 +74,6 @@ fn primevideo_movie_controls() {
             "5:00",
             "--subtitles",
             "ja",
-            "--layout",
-            "right",
         ],
     );
     assert_eq!(v["service"], "primevideo");
@@ -163,7 +161,7 @@ fn primevideo_movie_controls() {
     env.ok(&["screenshot", shot.to_str().unwrap()]);
     assert!(is_png(&shot));
     env.ok(&["pause"]);
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 #[test]
@@ -179,7 +177,7 @@ fn primevideo_series_next_episode() {
     assert_eq!(p(&n, "title"), next["title"]);
     assert_eq!(p(&n, "state"), "playing");
     env.ok(&["pause"]);
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 #[test]
@@ -219,7 +217,7 @@ fn primevideo_japan() {
     assert_eq!(p(&env.ok(&["pause"]), "state"), "paused");
     assert!((f(&p(&env.ok(&["seek", "10:00"]), "current_time")) - 600.0).abs() <= 1.0);
     assert!(p(&env.ok(&["subtitles", "off"]), "subtitles").is_null());
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 #[test]
@@ -234,16 +232,14 @@ fn primevideo_urls() {
         env.ok(&["server", "status"])["player"],
         serde_json::Value::Null
     );
-    // primevideo.com and /dp/ links open the amazon.com detail page; --paused works.
+    // primevideo.com and /dp/ links open the amazon.com detail page.
     let v = open(
         &env,
         &[
             "https://www.primevideo.com/detail/0HO80FV4Z40LP5NE2D9K7AQ0KD/ref=atv_sr_def_c_unkc__1_1_1",
-            "--paused",
         ],
     );
     assert_eq!(p(&v, "title"), "Project Hail Mary");
-    assert_eq!(p(&v, "state"), "paused");
     assert!(
         p(&v, "url")
             .as_str()
@@ -251,13 +247,10 @@ fn primevideo_urls() {
             .starts_with("https://www.amazon.com/gp/video/detail/0HO80FV4Z40LP5NE2D9K7AQ0KD"),
         "{v}"
     );
-    env.ok(&["close"]);
-    let v = open(
-        &env,
-        &[&MOVIE.replace("/gp/video/detail/", "/dp/"), "--paused"],
-    );
+    env.ok(&["stop"]);
+    let v = open(&env, &[&MOVIE.replace("/gp/video/detail/", "/dp/")]);
     assert_eq!(p(&v, "title"), "Project Hail Mary");
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 /// Results belong to the query: two different queries each find their own title.

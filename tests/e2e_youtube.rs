@@ -37,7 +37,8 @@ fn youtube_chrome() {
     let env = Env::with_profile();
     env.up();
     let url = format!("{TED}&t=60");
-    let v = env.ok(&["open", &url, "--layout", "right"]);
+    env.ok(&["fullscreen", "off"]);
+    let v = env.ok(&["open", &url]);
     assert_eq!(v["service"], "youtube");
     wait_playing_main_video(&env);
     let st = env.ok(&["status"]);
@@ -95,7 +96,7 @@ fn youtube_chrome() {
     let shot = env.path("yt.png");
     env.ok(&["screenshot", shot.to_str().unwrap()]);
     assert!(is_png(&shot));
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 
     // Auto-translated Japanese subtitles on a video without a Japanese track.
     env.ok(&["open", ZOO, "--subtitles", "ja"]);
@@ -111,7 +112,8 @@ fn youtube_chrome() {
 fn youtube_chrome_audio_tracks_and_fill() {
     let env = Env::with_profile();
     env.up();
-    env.ok(&["open", TED, "--windowed"]);
+    env.ok(&["fullscreen", "off"]);
+    env.ok(&["open", TED]);
     wait_playing_main_video(&env);
     let a = env.ok(&["audio", "list"]);
     assert!(
@@ -149,9 +151,9 @@ fn youtube_url_forms() {
         "https://www.youtube.com/embed/jNQXAC9IVRw?start=5",
         "https://m.youtube.com/watch?v=jNQXAC9IVRw&t=5s",
     ] {
-        let v = env.ok(&["open", url, "--paused"]);
+        let v = env.ok(&["open", url]);
         assert_eq!(p(&v, "video_id"), "jNQXAC9IVRw", "{url}");
-        env.ok(&["close"]);
+        env.ok(&["stop"]);
     }
     let bad = env.err(&["open", "https://www.youtube.com/feed/trending"]);
     assert!(bad.contains("could not find a video id"), "{bad}");

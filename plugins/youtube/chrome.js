@@ -169,9 +169,8 @@ window.__tvctl = (() => {
     fillWindow();
     const t = a.start ?? start;
     if (t) p.seekTo(t, true);
-    if (a.paused) p.pauseVideo(); else p.playVideo();
-    const wanted = a.paused ? [2, 5, -1] : [1];
-    await waitFor(() => wanted.includes(p.getPlayerState()) || p.classList.contains("ad-showing"), 15000);
+    p.playVideo();
+    await waitFor(() => p.getPlayerState() === 1 || p.classList.contains("ad-showing"), 15000);
     if (a.subtitles) {
       try { await subtitles(a.subtitles); } catch (e) { return { ...status(), warning: "subtitles: " + (e.message || e) }; }
     }

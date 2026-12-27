@@ -45,16 +45,8 @@ fn env() -> Option<Env> {
 #[ignore = "needs a Crunchyroll login, network and windows; run with --ignored"]
 fn crunchyroll_controls() {
     let Some(env) = env() else { return };
-    let v = env.ok(&[
-        "open",
-        EPISODE,
-        "--start",
-        "5:00",
-        "--subtitles",
-        "es",
-        "--layout",
-        "right",
-    ]);
+    env.ok(&["fullscreen", "off"]);
+    let v = env.ok(&["open", EPISODE, "--start", "5:00", "--subtitles", "es"]);
     assert_eq!(v["service"], "crunchyroll");
     assert_eq!(p(&v, "title"), SHOW_TITLE);
     assert_eq!(p(&v, "type"), "episode");
@@ -147,7 +139,7 @@ fn crunchyroll_controls() {
     assert_eq!(p(&n, "video_id"), NEXT_ID);
     assert_eq!(p(&n, "episode")["number"], 2);
     env.ok(&["pause"]);
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 /// Logged out (a fresh profile; no login needed), the watch page shows no
@@ -196,12 +188,13 @@ fn crunchyroll_urls() {
         true
     );
     // A series page plays like its Start/Continue button (an episode of the show).
-    let v = env.ok(&["open", SHOW, "--paused"]);
+    env.ok(&["open", SHOW]);
+    let v = env.ok(&["pause"]);
     assert_eq!(p(&v, "title"), SHOW_TITLE);
     assert_eq!(p(&v, "state"), "paused");
     assert!(p(&v, "url").as_str().unwrap().contains("/watch/"), "{v}");
     assert!(p(&v, "episode")["title"].is_string(), "{v}");
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 /// Results belong to the query: two different queries each find their own title.

@@ -291,10 +291,6 @@ window.__tvctl = (() => {
       }
       if (a.start != null) await seekToStart(a.start);
     }
-    if (a.paused) {
-      session().player.pause();
-      await waitFor(() => stateOf(session()) === "paused", 5000);
-    }
     const st = status();
     return warning ? { ...st, warning } : st;
   }

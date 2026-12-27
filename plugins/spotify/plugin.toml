@@ -9,7 +9,7 @@ notes = [
   "Needs a Spotify login (`tvctl auth login spotify`).",
   "A track link plays that track; album, playlist, artist and episode links start from the top. `next` / `previous` skip tracks.",
   "Opens in Spotify's large cover-art view, shown inside the window.",
-  "`--paused` is best effort; playback is refused when the account is playing on another device.",
+  "Playback is refused when the account is playing on another device.",
 ]
 
 [search]

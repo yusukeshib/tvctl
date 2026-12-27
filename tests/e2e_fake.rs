@@ -117,7 +117,7 @@ fn commands_do_not_start_the_server() {
     for args in [
         vec!["open", "https://www.youtube.com/watch?v=x"],
         vec!["status"],
-        vec!["close"],
+        vec!["stop"],
         vec!["auth", "status"],
         vec!["auth", "login", "fake"],
     ] {
@@ -148,7 +148,7 @@ fn server_stays_up_without_a_player() {
     let env = Env::new();
     env.up();
     open(&env, "/video/1", &[]);
-    assert_eq!(env.ok(&["close"]), json!({ "closed": true }));
+    assert_eq!(env.ok(&["stop"]), json!({ "closed": true }));
     std::thread::sleep(Duration::from_millis(1500));
     assert!(running(&env), "stopped after close");
     // The fake login page closes its own window, as a user closing it would.
@@ -212,14 +212,14 @@ fn open_errors() {
         assert!(no_player(&env));
         open(&env, "/video/1", &[]);
     }
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
     for cmd in [
         vec!["status"],
         vec!["play"],
         vec!["seek", "10"],
         vec!["window", "--layout", "left"],
         vec!["screenshot", "/tmp/x.png"],
-        vec!["close"],
+        vec!["stop"],
         vec!["__eval", "1"],
     ] {
         let e = env.err(&cmd);
@@ -235,27 +235,14 @@ fn playback() {
     env.up();
 
     // open with every option
-    let v = open(
-        &env,
-        "/video/1",
-        &[
-            "--start",
-            "1:30",
-            "--paused",
-            "--subtitles",
-            "ja",
-            "--size",
-            "640x360",
-            "--position",
-            "100,120",
-        ],
-    );
+    let v = open(&env, "/video/1", &["--start", "1:30", "--subtitles", "ja"]);
     assert!(v.get("id").is_none() && v.get("backend").is_none(), "{v}");
     assert_eq!(v["service"], "fake");
     assert_eq!(player(&v, "opened")["url"], env.url("/video/1"));
     assert_eq!(player(&v, "opened")["start"], 90.0);
-    assert_eq!(player(&v, "opened")["paused"], true);
-    assert_eq!(player(&v, "state"), "paused");
+    assert_eq!(player(&v, "state"), "playing");
+    let v = env.ok(&["window", "--size", "640x360", "--position", "100,120"]);
+    assert_eq!(player(&env.ok(&["pause"]), "state"), "paused");
     assert_eq!(player(&v, "current_time"), 90.0);
     assert_eq!(player(&v, "subtitles"), "ja");
     assert_eq!(f(&v["window"]["size"]["width"]), 640.0);
@@ -328,7 +315,7 @@ fn playback() {
     assert!(is_png(&shot), "screenshot is not a PNG");
 
     // close
-    assert_eq!(env.ok(&["close"]), json!({ "closed": true }));
+    assert_eq!(env.ok(&["stop"]), json!({ "closed": true }));
     assert!(env.err(&["status"]).contains("no player is open"));
     assert!(no_player(&env));
 }
@@ -339,7 +326,8 @@ fn playback() {
 fn window() {
     let env = Env::new();
     env.up();
-    let v = open(&env, "/video/1", &["--windowed"]);
+    env.ok(&["fullscreen", "off"]);
+    let v = open(&env, "/video/1", &[]);
     // Default window: 960x540 video area, centered.
     assert_eq!(f(&v["window"]["size"]["width"]), 960.0);
     assert_eq!(f(&v["window"]["size"]["height"]), 540.0);
@@ -414,25 +402,26 @@ fn window() {
     // The WebView backend's always-on-top is gone.
     assert!(env.err(&["window", "--on-top", "on"]).contains("on-top"));
 
-    // open with window options moves the existing window
-    let v = open(&env, "/video/2", &["--layout", "top-right"]);
-    assert_frame(&v, (x + hw, y, hw, hh), "open --layout top-right");
-    open(&env, "/video/3", &["--layout", "left", "--fullscreen"]);
-    eventually("open --fullscreen", Duration::from_secs(5), || {
+    // `open` leaves the window as it is: in its place, or fullscreen.
+    let v = open(&env, "/video/2", &[]);
+    assert_frame(&v, (x, y, hw, h), "open keeps the place");
+    env.ok(&["fullscreen", "on"]);
+    std::thread::sleep(Duration::from_secs(1));
+    open(&env, "/video/3", &[]);
+    assert_eq!(fullscreen(), true);
+    // So does the next window.
+    env.ok(&["stop"]);
+    open(&env, "/video/4", &[]);
+    eventually("a new window fullscreen", Duration::from_secs(5), || {
         fullscreen() == true
     });
     std::thread::sleep(Duration::from_secs(1));
-    // Leaving fullscreen returns to the place given with --fullscreen.
     env.ok(&["fullscreen", "off"]);
     eventually("fullscreen off", Duration::from_secs(5), || {
         fullscreen() == false
     });
-    assert_frame(
-        &env.ok(&["status"]),
-        (x, y, hw, h),
-        "left after open --fullscreen",
-    );
-    env.ok(&["close"]);
+    assert_frame(&env.ok(&["status"]), (x, y, hw, h), "left again");
+    env.ok(&["stop"]);
 }
 
 /// There is one player window: `open` replaces what it shows in place.
@@ -441,16 +430,14 @@ fn window() {
 fn open_replaces_content_in_the_same_window() {
     let env = Env::new();
     env.up();
-    let a = open(
-        &env,
-        "/video/1",
-        &["--size", "640x360", "--position", "100,120"],
-    );
+    env.ok(&["fullscreen", "off"]);
+    open(&env, "/video/1", &[]);
+    let a = env.ok(&["window", "--size", "640x360", "--position", "100,120"]);
     assert_eq!(history_length(&env), 1);
     env.ok(&["seek", "30"]);
 
     // Same window (one more history entry), same place and size, new content.
-    let b = open(&env, "/video/2", &["--windowed"]);
+    let b = open(&env, "/video/2", &[]);
     assert_eq!(history_length(&env), 2);
     assert_eq!(frame(&b), frame(&a));
     assert_eq!(player(&b, "opened")["url"], env.url("/video/2"));
@@ -459,12 +446,12 @@ fn open_replaces_content_in_the_same_window() {
 
     // The same URL again reloads it (the adapter opens it afresh).
     env.ok(&["seek", "40"]);
-    let again = open(&env, "/video/2", &["--windowed"]);
+    let again = open(&env, "/video/2", &[]);
     assert_eq!(player(&again, "current_time"), 0.0);
 
     // Another plugin in the same window: its declarations apply.
     let limited = env.url("/v").replace("127.0.0.1", "localhost");
-    let c = env.ok(&["open", &limited, "--windowed"]);
+    let c = env.ok(&["open", &limited]);
     assert_eq!(c["service"], "limited");
     assert_eq!(frame(&c), frame(&a));
     assert!(
@@ -478,31 +465,12 @@ fn open_replaces_content_in_the_same_window() {
             .is_ok_and(|v| v["player"]["title"] == "Fake video")
     });
 
-    // `open` goes fullscreen by default; `--windowed` leaves it, back where
-    // the window was.
-    let windowed = frame(&c);
-    open(&env, "/video/3", &[]);
-    eventually("open goes fullscreen", Duration::from_secs(5), || {
-        env.ok(&["status"])["window"]["fullscreen"] == true
-    });
-    std::thread::sleep(Duration::from_secs(1));
-    open(&env, "/video/3", &["--windowed"]);
-    eventually("open --windowed", Duration::from_secs(5), || {
-        env.ok(&["status"])["window"]["fullscreen"] == false
-    });
-    std::thread::sleep(Duration::from_secs(1));
-    assert_frame(&env.ok(&["status"]), windowed, "windowed after fullscreen");
-
-    // After `close`, the next window opens where the last one was.
+    // After `stop`, the next window opens where the last one was.
     let placed = env.ok(&["window", "--size", "500x300", "--position", "50,70"]);
-    env.ok(&["close"]);
-    let d = open(&env, "/video/4", &["--windowed"]);
+    env.ok(&["stop"]);
+    let d = open(&env, "/video/4", &[]);
     assert_eq!(history_length(&env), 1);
     assert_frame(&d, frame(&placed), "reopened where the last window was");
-    // Window options win over the remembered place.
-    env.ok(&["close"]);
-    let e = open(&env, "/video/5", &["--size", "640x360"]);
-    assert_eq!(f(&e["window"]["size"]["width"]), 640.0);
 }
 
 #[test]
@@ -619,7 +587,8 @@ fn duck_hook_scales_media_volume_invisibly() {
 fn fullscreen_cursor_idle() {
     let env = Env::new();
     env.up();
-    open(&env, "/video/1", &["--windowed"]);
+    env.ok(&["fullscreen", "off"]);
+    open(&env, "/video/1", &[]);
     let hidden = || {
         env.ok(&[
             "__eval",
@@ -661,7 +630,7 @@ fn fullscreen_cursor_idle() {
     eventually("windowed cursor restored", Duration::from_secs(15), || {
         !hidden()
     });
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 fn blackout(env: &Env) -> bool {
@@ -678,7 +647,8 @@ fn blackout_while_paused() {
     let env = Env::new();
     env.run_with_env(&["server", "up"], &[("TVCTL_BLACKOUT_SECS", "1")])
         .unwrap();
-    let v = open(&env, "/video/1", &["--paused"]);
+    open(&env, "/video/1", &[]);
+    let v = env.ok(&["pause"]);
     assert_eq!(v["window"]["blackout"], false);
     let wait = Duration::from_secs(10);
     eventually("blackout while paused", wait, || blackout(&env));
@@ -713,7 +683,8 @@ fn blackout_while_paused() {
     assert_eq!(fire("mousedown", 120), json!(false));
 
     // A new open in the same window starts without blackout and still gets it.
-    let v = open(&env, "/video/2", &["--paused"]);
+    open(&env, "/video/2", &[]);
+    let v = env.ok(&["pause"]);
     assert_eq!(v["window"]["blackout"], false);
     eventually("blackout in the replaced page", wait, || blackout(&env));
 }
@@ -859,7 +830,8 @@ fn input_control() {
     let env = Env::new();
     env.run_with_env(&["server", "up"], &[("TVCTL_BLACKOUT_SECS", "3")])
         .unwrap();
-    open(&env, "/video/1", &["--windowed"]);
+    env.ok(&["fullscreen", "off"]);
+    open(&env, "/video/1", &[]);
     env.ok(&[
         "__eval",
         "window.seen = []; for (const t of ['keydown', 'keyup', 'pointerdown', 'mousedown', 'mousemove', 'click', 'dblclick', 'wheel', 'contextmenu']) window.addEventListener(t, (e) => window.seen.push(t), true); 1",

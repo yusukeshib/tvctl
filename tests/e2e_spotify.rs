@@ -37,7 +37,8 @@ fn env() -> Option<Env> {
 #[ignore = "needs a Spotify login, network and windows; run with --ignored"]
 fn spotify_album_controls() {
     let Some(env) = env() else { return };
-    let v = env.ok(&["open", ALBUM, "--layout", "right"]);
+    env.ok(&["fullscreen", "off"]);
+    let v = env.ok(&["open", ALBUM]);
     assert_eq!(v["service"], "spotify");
     assert_eq!(p(&v, "logged_in"), true);
     assert_eq!(p(&v, "state"), "playing");
@@ -109,7 +110,7 @@ fn spotify_album_controls() {
     env.ok(&["screenshot", shot.to_str().unwrap()]);
     assert!(is_png(&shot));
     env.ok(&["pause"]);
-    env.ok(&["close"]);
+    env.ok(&["stop"]);
 }
 
 #[test]
@@ -127,12 +128,13 @@ fn spotify_track_links() {
         "{v}"
     );
     assert!((f(&p(&v, "duration")) - 213.0).abs() <= 1.0);
-    env.ok(&["close"]);
-    // --paused and --start are honored.
-    let v = env.ok(&["open", TRACK, "--paused", "--start", "1:00"]);
+    env.ok(&["stop"]);
+    // --start is honored.
+    env.ok(&["open", TRACK, "--start", "1:00"]);
+    let v = env.ok(&["pause"]);
     assert_eq!(p(&v, "state"), "paused");
-    assert!((f(&p(&v, "current_time")) - 60.0).abs() <= 1.0);
-    env.ok(&["close"]);
+    assert!((59.0..75.0).contains(&f(&p(&v, "current_time"))), "{v}");
+    env.ok(&["stop"]);
 }
 
 #[test]

@@ -396,9 +396,9 @@ mod tests {
     #[test]
     fn ok_response() {
         let (_d, path, h) = serve_once("{\"ok\":true,\"result\":{\"x\":1}}\n");
-        let v = send_to(&path, &Request::Close).unwrap();
+        let v = send_to(&path, &Request::Stop).unwrap();
         assert_eq!(v["x"], 1);
-        assert_eq!(h.join().unwrap().trim(), "{\"cmd\":\"close\"}");
+        assert_eq!(h.join().unwrap().trim(), "{\"cmd\":\"stop\"}");
     }
 
     #[test]

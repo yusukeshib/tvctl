@@ -24,7 +24,7 @@ use crate::input;
 use crate::layout::{self, Rect};
 use crate::loading;
 use crate::plugin::{AuthSite, LoginMode, Plugin};
-use crate::protocol::WindowOpts;
+use crate::protocol::{Switch, WindowOpts};
 use crate::proxy;
 
 const DEFAULT_SIZE: (f64, f64) = (960.0, 540.0);
@@ -107,6 +107,8 @@ pub struct Backend {
     /// Size and position of the window when it last reported them (not in
     /// fullscreen); a new window opens there.
     last_frame: Mutex<Option<Frame>>,
+    /// Whether a new window is fullscreen: as last set (kept in `window_file`).
+    fullscreen: Mutex<bool>,
     /// The PAC script for the current proxy settings; Chrome gets it at launch.
     pac: Mutex<Option<String>>,
     /// Where the user's input in the player window is reported.
@@ -237,6 +239,28 @@ fn chrome_path() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Google Chrome not found (set TVCTL_CHROME to its executable)"))
 }
 
+/// How the next window opens.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct SavedWindow {
+    fullscreen: bool,
+    frame: Option<Frame>,
+}
+
+fn window_file() -> PathBuf {
+    auth::data_dir().join("window.json")
+}
+
+/// The first window ever is fullscreen.
+fn load_window(path: &Path) -> SavedWindow {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(SavedWindow {
+            fullscreen: true,
+            frame: None,
+        })
+}
+
 fn profile_dir() -> PathBuf {
     auth::data_dir().join("chrome-profile")
 }
@@ -324,11 +348,13 @@ fn read_devtools_port(profile: &Path) -> Option<String> {
 
 impl Backend {
     pub fn new() -> Backend {
+        let saved = load_window(&window_file());
         Backend {
             shared: Arc::default(),
             open_lock: Mutex::new(()),
             next_generation: AtomicU64::new(0),
-            last_frame: Mutex::new(None),
+            last_frame: Mutex::new(saved.frame),
+            fullscreen: Mutex::new(saved.fullscreen),
             pac: Mutex::new(None),
             inputs: Arc::default(),
         }
@@ -395,7 +421,7 @@ impl Backend {
         if inst.player().is_some() && !close_player {
             bail!(
                 "the proxy settings changed since tvctl's Chrome started; close the player \
-                 (`tvctl close`) so Chrome restarts with them"
+                 (`tvctl stop`) so Chrome restarts with them"
             );
         }
         self.restart(&inst)?;
@@ -713,6 +739,7 @@ impl Backend {
         }
         let mut inst = self.instance()?;
         let new_window = inst.player().is_none();
+        let mut new_fullscreen = false;
         let player = match inst.player() {
             Some(player) => {
                 // Same window: swap the adapter.
@@ -753,6 +780,12 @@ impl Backend {
                     initial.size = Some(size);
                     initial.position = Some(position);
                 }
+                if opts.fullscreen.is_none()
+                    && !opts.changes_geometry()
+                    && *self.fullscreen.lock().unwrap()
+                {
+                    initial.fullscreen = Some(Switch::On);
+                }
                 // A layout without size fills its region; otherwise the window
                 // gets the default size (centered unless placed).
                 if initial.size.is_none() && initial.layout.is_none() {
@@ -762,6 +795,7 @@ impl Backend {
                     initial.layout = Some(layout::Layout::Center);
                 }
                 apply_window_opts(&inst, &player, &initial)?;
+                new_fullscreen = initial.fullscreen == Some(Switch::On);
                 focus(&inst, &player);
                 if let Some(prepare) = prepare.take() {
                     prepare()?;
@@ -792,6 +826,9 @@ impl Backend {
                 Some(&player.session_id),
                 Duration::from_secs(5),
             );
+        }
+        if new_fullscreen {
+            keep_fullscreen(&inst, &player)?;
         }
         let _ = evaluate(&inst, &player, loading::HIDE_SCRIPT, Duration::from_secs(5));
         self.respond(&inst, &player, result)
@@ -900,8 +937,19 @@ impl Backend {
     }
 
     pub fn window(&self, opts: &WindowOpts) -> Result<Value> {
+        if !self.has_player()
+            && let Some(sw) = opts.fullscreen
+            && !opts.changes_geometry()
+        {
+            // For the next window.
+            let on = sw.resolve(*self.fullscreen.lock().unwrap());
+            self.save_window(|w| w.fullscreen = on);
+            return Ok(json!({ "window": { "fullscreen": on } }));
+        }
         let (inst, player) = self.player(None)?;
-        apply_window_opts(&inst, &player, opts)?;
+        if let Some(on) = apply_window_opts(&inst, &player, opts)? {
+            self.save_window(|w| w.fullscreen = on);
+        }
         // Entering fullscreen means watching, and the idle cursor hides only
         // while Chrome is active.
         if opts.fullscreen.is_some() {
@@ -914,6 +962,22 @@ impl Backend {
             Duration::from_secs(10),
         )?;
         self.respond(&inst, &player, status)
+    }
+
+    /// Changes how the next window opens, now and after a restart.
+    fn save_window(&self, change: impl FnOnce(&mut SavedWindow)) {
+        let mut frame = self.last_frame.lock().unwrap();
+        let mut fullscreen = self.fullscreen.lock().unwrap();
+        let mut saved = SavedWindow {
+            fullscreen: *fullscreen,
+            frame: *frame,
+        };
+        change(&mut saved);
+        (*fullscreen, *frame) = (saved.fullscreen, saved.frame);
+        let json = serde_json::to_string(&saved).expect("serializable");
+        if let Err(e) = std::fs::write(window_file(), json) {
+            log!("chrome: saving the window state: {e}");
+        }
     }
 
     /// Closes the player window if it shows content `expect` (any when None).
@@ -1035,7 +1099,7 @@ impl Backend {
             let mut guard = self.shared.instance.lock().unwrap();
             if let Some(inst) = guard.as_ref() {
                 if inst.player().is_some() {
-                    bail!("close the player first (`tvctl close`; login needs to restart Chrome)");
+                    bail!("close the player first (`tvctl stop`; login needs to restart Chrome)");
                 }
                 let _ = inst
                     .cdp
@@ -1206,7 +1270,10 @@ impl Backend {
                 window["position"]["y"].as_f64(),
             )
         {
-            *self.last_frame.lock().unwrap() = Some(((w, h), (x, y)));
+            let frame = Some(((w, h), (x, y)));
+            if *self.last_frame.lock().unwrap() != frame {
+                self.save_window(|w| w.frame = frame);
+            }
         }
         Ok(json!({
             "service": service,
@@ -1646,7 +1713,27 @@ fn set_bounds(inst: &Instance, window_id: i64, bounds: Value) -> Result<()> {
     Ok(())
 }
 
-fn apply_window_opts(inst: &Instance, player: &ChromePlayer, opts: &WindowOpts) -> Result<()> {
+/// Asks again when a new window did not go fullscreen: macOS drops the request
+/// while the last fullscreen window is still closing.
+fn keep_fullscreen(inst: &Instance, player: &ChromePlayer) -> Result<()> {
+    for _ in 0..5 {
+        let g = geometry(inst, player)?;
+        if g.bounds["windowState"] == "fullscreen" {
+            return Ok(());
+        }
+        set_bounds(inst, g.window_id, json!({ "windowState": "fullscreen" }))?;
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    log!("chrome: the new window did not go fullscreen");
+    Ok(())
+}
+
+/// Returns whether the window is fullscreen now, if `opts` decide that.
+fn apply_window_opts(
+    inst: &Instance,
+    player: &ChromePlayer,
+    opts: &WindowOpts,
+) -> Result<Option<bool>> {
     let mut g = geometry(inst, player)?;
     let state = g.bounds["windowState"]
         .as_str()
@@ -1682,15 +1769,17 @@ fn apply_window_opts(inst: &Instance, player: &ChromePlayer, opts: &WindowOpts) 
             set_bounds(inst, g.window_id, b)?;
         }
     }
+    let mut mode = opts.changes_geometry().then_some(false);
     if let Some(sw) = opts.fullscreen {
         let on = sw.resolve(state == "fullscreen");
+        mode = Some(on);
         set_bounds(
             inst,
             g.window_id,
             json!({ "windowState": if on { "fullscreen" } else { "normal" } }),
         )?;
     }
-    Ok(())
+    Ok(mode)
 }
 
 /// Raises the player window and makes Chrome the active app, so that it gets
@@ -1741,6 +1830,19 @@ fn search_output(service: &str, query: &str, result: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.json");
+        assert!(load_window(&path).fullscreen, "the first window");
+        let saved = SavedWindow {
+            fullscreen: false,
+            frame: Some(((640.0, 360.0), (1.0, 2.0))),
+        };
+        std::fs::write(&path, serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(load_window(&path), saved);
+    }
 
     #[test]
     fn search_output_with_and_without_total() {
