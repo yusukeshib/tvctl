@@ -77,11 +77,15 @@ window.__tvctl = (() => {
   }
 
   function nowPlaying() {
-    const title = $("[data-testid='context-item-info-title']", footer());
-    const artists = $("[data-testid='context-item-info-subtitles']", footer());
+    const text = (id) => {
+      const el = $(`[data-testid='${id}']`, footer());
+      return el ? el.textContent.trim() : null;
+    };
+    // The names of the parts change; what the page tells the system does not.
+    const session = (navigator.mediaSession && navigator.mediaSession.metadata) || {};
     return {
-      title: title ? title.textContent.trim() : null,
-      artist: artists ? artists.textContent.trim() : null,
+      title: text("context-item-link") || session.title || null,
+      artist: text("now-playing-widget-v2-byline") || session.artist || null,
     };
   }
 
@@ -140,17 +144,20 @@ window.__tvctl = (() => {
     const kind = new URL(a.url).pathname.split("/").filter(Boolean).find((p) => !p.startsWith("intl-"));
     const autoplays = kind === "track" || location.search.includes("autoplay_ok");
     if (autoplays) {
+      // Opened for the first time on a track's page, this view makes Spotify
+      // autoplay the track again, from the start: so before it is heard.
+      await showCoverView();
       // The footer may still show the account's previous playback; the linked
       // track's autoplay is recognized by playback starting from the beginning.
       const started = () => isPlaying() && (status().current_time ?? 99) <= 5;
-      if (!(await waitFor(started, 10000))) click(playPause(), "play");
+      if (!(await waitFor(started, 10000)) && !isPlaying()) click(playPause(), "play");
     } else {
       click(pagePlayButton(), "play");
     }
     // The button flips to "Pause" before audio actually starts; commands sent in
     // between (e.g. an immediate pause) get overridden when it does. Wait until
     // the position moves.
-    await waitFor(() => isPlaying() && nowPlaying().title, 10000);
+    await waitFor(isPlaying, 10000);
     const t0 = status().current_time ?? 0;
     await waitFor(() => (status().current_time ?? 0) > t0, 10000);
     if (a.start) await seekTo(a.start);
