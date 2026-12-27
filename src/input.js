@@ -1,8 +1,8 @@
 // Input control: mouse and keyboard input in the player window never reaches the site. It is taken
-// here first; clicks become tvctl actions, the same ones for every service, and keys do nothing. Runs in every
+// here first: the control bar (ui/bar.js) gets the mouse, a click beside it is play / pause, and keys
+// do nothing. Runs in every
 // frame before the site's scripts, in an isolated world, so the site can neither see nor call it.
 if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
-  const DOUBLE_CLICK_MS = 300;
   // Close, quit, minimize, hide and switch windows stay with Chrome and macOS.
   const SYSTEM_KEYS = ["KeyW", "KeyQ", "KeyM", "KeyH", "Backquote"];
   const TYPES = [
@@ -16,20 +16,18 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   const SKIP_AD = "[class*='skip-ad'], [class*='ad-skip']";
   let unlockedUntil = __TVCTL_UNLOCKED_UNTIL__;
   let pressed = false;
-  let clickTimer = null;
 
-  const send = (name) => {
-    // Nothing to control yet.
-    if (!document.getElementById("__tvctl_loading")) globalThis.__tvctlInputSend(name);
-  };
 
   function click(e) {
     // A press that only removed the blackout is no click on the player.
     if (!pressed) return;
     pressed = false;
-    clearTimeout(clickTimer);
-    if (e.detail === 2) send("fullscreen");
-    else if (e.detail === 1) clickTimer = setTimeout(() => send("toggle"), DOUBLE_CLICK_MS);
+    // Nothing to control yet.
+    if (document.getElementById("__tvctl_loading")) return;
+    // A double click is one click.
+    if (e.detail !== 1) return;
+    globalThis.__tvctlInputSend(JSON.stringify({ do: "player", action: { action: "toggle" } }));
+    globalThis.__tvctlBar.show();
   }
 
   function take(e) {
@@ -38,9 +36,11 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     if (e.target instanceof Element && e.target.closest(SKIP_AD)) return;
     e.stopImmediatePropagation();
     if (!(e.type.startsWith("key") && e.metaKey && SYSTEM_KEYS.includes(e.code))) e.preventDefault();
-    if (e.type === "pointerdown") pressed = e.button === 0;
+    if (globalThis.__tvctlBar.handle(e)) {
+      if (e.type === "pointerdown") pressed = false;
+    } else if (e.type === "pointerdown") pressed = e.button === 0;
     else if (e.type === "click") click(e);
   }
   for (const type of TYPES) window.addEventListener(type, take, { capture: true, passive: false });
-  return { unlock(until) { unlockedUntil = until; } };
+  return { answer: globalThis.__tvctlBar.answer, unlock(until) { unlockedUntil = until; } };
 })();

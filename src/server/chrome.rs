@@ -112,7 +112,7 @@ pub struct Backend {
     /// The PAC script for the current proxy settings; Chrome gets it at launch.
     pac: Mutex<Option<String>>,
     /// Where the user's input in the player window is reported.
-    inputs: Arc<Mutex<Option<Sender<String>>>>,
+    inputs: Arc<Mutex<Option<Sender<input::Request>>>>,
 }
 
 /// Video area size and window position.
@@ -360,9 +360,21 @@ impl Backend {
         }
     }
 
-    /// Sends the user's input in the player window (see `input::parse`) to `tx`.
-    pub fn report_input(&self, tx: Sender<String>) {
+    /// Sends the user's input in the player window to `tx`.
+    pub fn report_input(&self, tx: Sender<input::Request>) {
         *self.inputs.lock().unwrap() = Some(tx);
+    }
+
+    /// Hands the page the answer to its request; it may have gone by now.
+    pub fn answer_input(&self, context: &Value, answer: &Value) {
+        if let Ok((inst, player)) = self.player(None) {
+            let _ = inst.cdp.call(
+                "Runtime.evaluate",
+                json!({ "expression": input::answer_script(answer), "contextId": context }),
+                Some(&player.session_id),
+                Duration::from_secs(5),
+            );
+        }
     }
 
     /// Lets input through to the site for a while, or stops that.
@@ -561,10 +573,13 @@ impl Backend {
                             .as_ref()
                             .is_some_and(|p| ev["sessionId"] == p.session_id.as_str());
                         if ours
-                            && let Some(name) = ev["params"]["payload"].as_str()
+                            && let Some(payload) = ev["params"]["payload"].as_str()
                             && let Some(tx) = &*inputs.lock().unwrap()
                         {
-                            let _ = tx.send(name.to_string());
+                            let _ = tx.send(input::Request {
+                                payload: payload.to_string(),
+                                context: ev["params"]["executionContextId"].clone(),
+                            });
                         }
                     }
                     Some("Target.targetDestroyed") => {

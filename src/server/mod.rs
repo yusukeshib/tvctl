@@ -321,16 +321,42 @@ impl Router {
         self.chrome.action(None, value).map_err(err)
     }
 
-    /// Runs what the user did with mouse or keyboard in the player window.
-    fn input(&self, name: &str) {
-        let result = match input::parse(name) {
-            None => Err("unknown input".to_string()),
-            Some(Input::Player(action)) => self.player(action),
-            Some(Input::Window(opts)) => self.chrome.window(&opts).map_err(err),
+    /// Runs what the user did with the mouse in the player window and answers
+    /// with the player's status and the actions it has.
+    fn input(&self, request: &input::Request) {
+        let result = match serde_json::from_str(&request.payload) {
+            Err(e) => Err(format!("bad request: {e}")),
+            Ok(Input::Status) => self.player(PlayerAction::Status),
+            Ok(Input::Player { action }) => self.player(action),
+            Ok(Input::Fullscreen) => self
+                .chrome
+                .window(&WindowOpts {
+                    fullscreen: Some(Switch::Toggle),
+                    ..Default::default()
+                })
+                .map_err(err),
+            Ok(Input::Stop) => {
+                if let Err(e) = self.chrome.close(None) {
+                    log!("input: stop: {e:#}");
+                }
+                return;
+            }
         };
-        if let Err(e) = result {
-            log!("input: {name}: {e}");
-        }
+        let answer = match result {
+            Ok(mut v) => {
+                v["actions"] = v["service"]
+                    .as_str()
+                    .and_then(|s| self.registry.get(s))
+                    .map(|p| json!(p.manifest.actions))
+                    .unwrap_or_else(|| json!([]));
+                v
+            }
+            Err(e) => {
+                log!("input: {}: {e}", request.payload);
+                json!({ "error": e })
+            }
+        };
+        self.chrome.answer_input(&request.context, &answer);
     }
 
     fn info(&self) -> Value {
@@ -693,12 +719,12 @@ pub fn run() -> Result<()> {
             std::thread::sleep(KEEPALIVE_CHECK);
         }
     });
-    let (tx, inputs) = std::sync::mpsc::channel::<String>();
+    let (tx, inputs) = std::sync::mpsc::channel();
     router.chrome.report_input(tx);
     let input_host = router.clone();
     std::thread::spawn(move || {
-        for name in inputs {
-            input_host.input(&name);
+        for request in inputs {
+            input_host.input(&request);
         }
     });
     let duck_host = router.clone();

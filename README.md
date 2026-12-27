@@ -342,13 +342,11 @@ fails, what the player showed before stays.
 
 ## Mouse and keyboard
 
-The site in the player window gets no mouse or keyboard input. tvctl takes it,
-and it does the same in every service:
-
-| Input | Action |
-|---|---|
-| Click | play / pause |
-| Double click | fullscreen on / off |
+The site in the player window gets no mouse or keyboard input. tvctl takes it
+and shows its own control bar, the same in every service: move the mouse to see it.
+It has the position, previous / next, 10 seconds back / forward, volume,
+subtitles, audio, speed, quality, fullscreen and stop, as far as the service
+supports them. A click beside the bar is play / pause.
 
 Everything else, keys included, is ignored, except a click on an ad's skip button and the macOS
 shortcuts to close, quit, minimize, hide and switch windows (Cmd+W, Q, M, H, `).
