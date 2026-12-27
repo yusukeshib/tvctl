@@ -30,19 +30,6 @@ if (window.top === window && !window.__tvctlBlackout) window.__tvctlBlackout = (
       "max-width:none", "max-height:none", "margin:0", "padding:0", "border:0",
       "background:#000", "cursor:none", "z-index:2147483647", "display:none",
     ].map((d) => d + " !important").join(";");
-    const dismiss = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      wake();
-    };
-    el.addEventListener("mousemove", (e) => {
-      e.stopPropagation();
-      if (!pointer) { pointer = [e.screenX, e.screenY]; return; }
-      if (Math.hypot(e.screenX - pointer[0], e.screenY - pointer[1]) >= MOVE_PX) wake();
-    });
-    for (const type of ["mousedown", "mouseup", "click", "dblclick", "contextmenu", "wheel", "touchstart", "pointerdown"]) {
-      el.addEventListener(type, dismiss, { passive: false });
-    }
     return el;
   }
 
@@ -96,12 +83,24 @@ if (window.top === window && !window.__tvctlBlackout) window.__tvctlBlackout = (
     if (!shown && Date.now() - idleSince >= DELAY_MS) show();
   }
 
-  window.addEventListener("keydown", (e) => {
-    if (!shown) return;
+  // At the window, before the input control and the site see the event.
+  const take = (e) => {
     e.preventDefault();
-    e.stopPropagation();
-    wake();
+    e.stopImmediatePropagation();
+  };
+  window.addEventListener("mousemove", (e) => {
+    if (!shown) return;
+    take(e);
+    if (!pointer) { pointer = [e.screenX, e.screenY]; return; }
+    if (Math.hypot(e.screenX - pointer[0], e.screenY - pointer[1]) >= MOVE_PX) wake();
   }, true);
+  for (const type of ["keydown", "pointerdown", "mousedown", "mouseup", "click", "dblclick", "contextmenu", "wheel", "touchstart"]) {
+    window.addEventListener(type, (e) => {
+      if (!shown) return;
+      take(e);
+      wake();
+    }, { capture: true, passive: false });
+  }
   // Re-stack above an element that entered fullscreen while black.
   document.addEventListener("fullscreenchange", () => { if (shown) show(); });
   if (DELAY_MS > 0) setInterval(tick, POLL_MS);

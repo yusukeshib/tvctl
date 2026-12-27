@@ -833,3 +833,77 @@ fn loading_cover() {
     assert_eq!(player(&env.ok(&["status"]), "state"), "playing");
     assert!(!cover(&env), "covered after a failed open");
 }
+
+/// Trusted input, as from the user's hands.
+fn key(env: &Env, code: &str, key: &str) {
+    for ty in ["rawKeyDown", "keyUp"] {
+        let params = json!({ "type": ty, "code": code, "key": key });
+        env.ok(&["__cdp", "Input.dispatchKeyEvent", &params.to_string()]);
+    }
+}
+
+fn click(env: &Env, count: u32) {
+    for n in 1..=count {
+        for ty in ["mousePressed", "mouseReleased"] {
+            let params =
+                json!({ "type": ty, "x": 200, "y": 200, "button": "left", "clickCount": n });
+            env.ok(&["__cdp", "Input.dispatchMouseEvent", &params.to_string()]);
+        }
+    }
+}
+
+/// The site sees no input; tvctl turns it into its own actions.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn input_control() {
+    let env = Env::new();
+    env.run_with_env(&["server", "up"], &[("TVCTL_BLACKOUT_SECS", "3")])
+        .unwrap();
+    open(&env, "/video/1", &["--windowed"]);
+    env.ok(&[
+        "__eval",
+        "window.seen = []; for (const t of ['keydown', 'keyup', 'pointerdown', 'mousedown', 'mousemove', 'click', 'dblclick', 'wheel', 'contextmenu']) window.addEventListener(t, (e) => window.seen.push(t), true); 1",
+    ]);
+    let seen = || env.ok(&["__eval", "window.seen"]);
+    let status = |k: &str| player(&env.ok(&["status"]), k);
+    let wait = Duration::from_secs(5);
+    let becomes = |k: &str, v: Value| eventually(&format!("{k} {v}"), wait, || status(k) == v);
+
+    click(&env, 1);
+    becomes("state", json!("paused"));
+    click(&env, 1);
+    becomes("state", json!("playing"));
+    key(&env, "Space", " ");
+    key(&env, "KeyK", "k");
+    let wheel = json!({ "type": "mouseWheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": 50 });
+    env.ok(&["__cdp", "Input.dispatchMouseEvent", &wheel.to_string()]);
+    let fullscreen = || env.ok(&["status"])["window"]["fullscreen"] == true;
+    click(&env, 2);
+    eventually("fullscreen", Duration::from_secs(10), fullscreen);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status("state"), "playing", "a double click is no click");
+    click(&env, 2);
+    eventually("windowed", Duration::from_secs(10), || !fullscreen());
+    assert_eq!(seen(), json!([]));
+
+    // A click on the black screen only brings the picture back.
+    env.ok(&["pause"]);
+    eventually("blackout", Duration::from_secs(10), || blackout(&env));
+    click(&env, 1);
+    assert!(!blackout(&env));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(status("state"), "paused");
+    assert_eq!(seen(), json!([]));
+
+    // Unlocked, the site gets the input, tvctl does not; also after a reload.
+    env.ok(&["play"]);
+    env.ok(&["unlock"]);
+    key(&env, "Space", " ");
+    assert_eq!(seen(), json!(["keydown", "keyup"]));
+    assert_eq!(status("state"), "playing");
+    env.ok(&["lock"]);
+    key(&env, "Space", " ");
+    click(&env, 1);
+    becomes("state", json!("paused"));
+    assert_eq!(seen(), json!(["keydown", "keyup"]));
+}

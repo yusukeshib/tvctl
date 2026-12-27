@@ -17,6 +17,7 @@ use crate::airplay;
 use crate::cast;
 use crate::client;
 use crate::duck;
+use crate::input::{self, Input};
 use crate::player_host::{self, HostError};
 use crate::plugin::{Plugin, Registry};
 use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
@@ -221,6 +222,8 @@ impl Router {
             Request::Window { opts } => self.chrome.window(&opts).map_err(err),
             Request::Close => self.chrome.close(None).map_err(err),
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
+            Request::Cdp { method, params } => self.chrome.cdp(&method, params).map_err(err),
+            Request::Unlock { on } => self.chrome.unlock(on).map_err(err),
             Request::Eval { script } => self.chrome.eval(&script).map_err(err),
             Request::AuthLogin { service, site } => {
                 let plugin = self.auth_plugin(&service)?;
@@ -318,6 +321,18 @@ impl Router {
             return result;
         }
         self.chrome.action(None, value).map_err(err)
+    }
+
+    /// Runs what the user did with mouse or keyboard in the player window.
+    fn input(&self, name: &str) {
+        let result = match input::parse(name) {
+            None => Err("unknown input".to_string()),
+            Some(Input::Player(action)) => self.player(action),
+            Some(Input::Window(opts)) => self.chrome.window(&opts).map_err(err),
+        };
+        if let Err(e) = result {
+            log!("input: {name}: {e}");
+        }
     }
 
     fn info(&self) -> Value {
@@ -678,6 +693,14 @@ pub fn run() -> Result<()> {
         loop {
             keeper.keep_logins_alive();
             std::thread::sleep(KEEPALIVE_CHECK);
+        }
+    });
+    let (tx, inputs) = std::sync::mpsc::channel::<String>();
+    router.chrome.report_input(tx);
+    let input_host = router.clone();
+    std::thread::spawn(move || {
+        for name in inputs {
+            input_host.input(&name);
         }
     });
     let duck_host = router.clone();

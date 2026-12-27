@@ -29,6 +29,15 @@ pub enum Request {
     Eval {
         script: String,
     },
+    /// Call a DevTools method on the player page (tests).
+    Cdp {
+        method: String,
+        params: serde_json::Value,
+    },
+    /// Let mouse and keyboard input through to the site for a while, or stop.
+    Unlock {
+        on: bool,
+    },
     /// Save a PNG of the player window's content to `path` (absolute).
     Screenshot {
         path: String,
@@ -84,7 +93,7 @@ pub enum Request {
 }
 
 /// Actions executed by the plugin adapter (forwarded to JavaScript as-is).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum PlayerAction {
     Status,
@@ -138,7 +147,7 @@ impl Switch {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WindowOpts {
     /// Video area size (logical pixels).
     pub size: Option<(f64, f64)>,

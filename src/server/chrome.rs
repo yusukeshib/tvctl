@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use crate::auth;
 use crate::blackout;
 use crate::cdp::{CLOSED_EVENT, Cdp};
 use crate::duck;
+use crate::input;
 use crate::layout::{self, Rect};
 use crate::loading;
 use crate::plugin::{AuthSite, LoginMode, Plugin};
@@ -65,6 +67,8 @@ struct ChromePlayer {
     target_id: String,
     session_id: String,
     content: Mutex<Content>,
+    /// Script id of the input control.
+    input_script: Mutex<String>,
 }
 
 impl ChromePlayer {
@@ -105,6 +109,8 @@ pub struct Backend {
     last_frame: Mutex<Option<Frame>>,
     /// The PAC script for the current proxy settings; Chrome gets it at launch.
     pac: Mutex<Option<String>>,
+    /// Where the user's input in the player window is reported.
+    inputs: Arc<Mutex<Option<Sender<String>>>>,
 }
 
 /// Video area size and window position.
@@ -324,7 +330,39 @@ impl Backend {
             next_generation: AtomicU64::new(0),
             last_frame: Mutex::new(None),
             pac: Mutex::new(None),
+            inputs: Arc::default(),
         }
+    }
+
+    /// Sends the user's input in the player window (see `input::parse`) to `tx`.
+    pub fn report_input(&self, tx: Sender<String>) {
+        *self.inputs.lock().unwrap() = Some(tx);
+    }
+
+    /// Lets input through to the site for a while, or stops that.
+    pub fn unlock(&self, on: bool) -> Result<Value> {
+        let (inst, player) = self.player(None)?;
+        let until = if on {
+            input::deadline(input::UNLOCK)
+        } else {
+            0
+        };
+        set_input(&inst, &player, until)?;
+        Ok(json!({
+            "unlocked": on,
+            "seconds": if on { input::UNLOCK.as_secs() } else { 0 },
+        }))
+    }
+
+    /// Calls a DevTools method on the player page (tests).
+    pub fn cdp(&self, method: &str, params: Value) -> Result<Value> {
+        let (inst, player) = self.player(None)?;
+        inst.cdp.call(
+            method,
+            params,
+            Some(&player.session_id),
+            Duration::from_secs(10),
+        )
     }
 
     /// Sets the PAC script for the proxy settings. A running Chrome keeps the
@@ -486,9 +524,23 @@ impl Backend {
         let events = inst.cdp.subscribe();
         let slot = inst.player.clone();
         let shared = self.shared.clone();
+        let inputs = self.inputs.clone();
         std::thread::spawn(move || {
             for ev in events {
                 match ev["method"].as_str() {
+                    Some("Runtime.bindingCalled") if ev["params"]["name"] == input::BINDING => {
+                        let ours = slot
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(|p| ev["sessionId"] == p.session_id.as_str());
+                        if ours
+                            && let Some(name) = ev["params"]["payload"].as_str()
+                            && let Some(tx) = &*inputs.lock().unwrap()
+                        {
+                            let _ = tx.send(name.to_string());
+                        }
+                    }
                     Some("Target.targetDestroyed") => {
                         let target = ev["params"]["targetId"].as_str().unwrap_or_default();
                         let mut guard = slot.lock().unwrap();
@@ -678,6 +730,7 @@ impl Backend {
                     generation,
                     last_status: Value::Null,
                 };
+                set_input(&inst, &player, 0)?;
                 show_loading(&inst, &player, loading::Wait::Page);
                 navigate(&inst, &player, &url)?;
                 apply_window_opts(&inst, &player, opts)?;
@@ -802,9 +855,25 @@ impl Backend {
             Some(&session_id),
             Duration::from_secs(5),
         )?;
+        // Last, so that the scripts above see mouse movement before it is taken.
+        // Bindings reach the script's world only with the Runtime domain on.
+        inst.cdp.call(
+            "Runtime.enable",
+            json!({}),
+            Some(&session_id),
+            Duration::from_secs(5),
+        )?;
+        inst.cdp.call(
+            "Runtime.addBinding",
+            json!({ "name": input::BINDING, "executionContextName": input::WORLD }),
+            Some(&session_id),
+            Duration::from_secs(5),
+        )?;
+        let input_script = add_input(inst, &session_id, 0)?;
         let player = Arc::new(ChromePlayer {
             target_id,
             session_id,
+            input_script: Mutex::new(input_script),
             content: Mutex::new(Content {
                 plugin,
                 adapter_script,
@@ -1184,6 +1253,7 @@ fn hidden_tab(inst: &Instance, plugin: &Plugin) -> Result<ChromePlayer> {
             Duration::from_secs(10),
         )?;
         let tab = ChromePlayer {
+            input_script: Mutex::default(),
             target_id: target_id.clone(),
             session_id: attached["sessionId"]
                 .as_str()
@@ -1214,6 +1284,62 @@ fn hidden_tab(inst: &Instance, plugin: &Plugin) -> Result<ChromePlayer> {
         );
     }
     tab
+}
+
+fn add_input(inst: &Instance, session_id: &str, until: u64) -> Result<String> {
+    let added = inst.cdp.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({
+            "source": input::page_script(until),
+            "worldName": input::WORLD,
+            "runImmediately": true,
+        }),
+        Some(session_id),
+        Duration::from_secs(5),
+    )?;
+    Ok(added["identifier"]
+        .as_str()
+        .context("no script identifier")?
+        .to_string())
+}
+
+/// Lets input through to the site until `until` (0: not at all), in the frames
+/// there are and in those to come.
+fn set_input(inst: &Instance, player: &ChromePlayer, until: u64) -> Result<()> {
+    let call = |method: &str, params: Value| {
+        inst.cdp.call(
+            method,
+            params,
+            Some(&player.session_id),
+            Duration::from_secs(5),
+        )
+    };
+    let mut script = player.input_script.lock().unwrap();
+    call(
+        "Page.removeScriptToEvaluateOnNewDocument",
+        json!({ "identifier": *script }),
+    )?;
+    *script = add_input(inst, &player.session_id, until)?;
+    let tree = call("Page.getFrameTree", json!({}))?;
+    let mut trees = vec![&tree["frameTree"]];
+    while let Some(tree) = trees.pop() {
+        trees.extend(tree["childFrames"].as_array().into_iter().flatten());
+        // Returns the world the script runs in; a frame may be gone by now.
+        let Ok(world) = call(
+            "Page.createIsolatedWorld",
+            json!({ "frameId": tree["frame"]["id"], "worldName": input::WORLD }),
+        ) else {
+            continue;
+        };
+        let _ = call(
+            "Runtime.evaluate",
+            json!({
+                "expression": input::unlock_script(until),
+                "contextId": world["executionContextId"],
+            }),
+        );
+    }
+    Ok(())
 }
 
 fn close_tab(inst: &Instance, tab: &ChromePlayer) {
