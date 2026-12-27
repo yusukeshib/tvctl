@@ -68,7 +68,7 @@ are the same in every service and left out where it does not show them: `by`,
 (seconds), `views`, `live`, `latest`, `description`, `type`, `genre`,
 `other_title`, `availability`, `available_until`.
 `--sort` asks for an order of the service's own search (only YouTube has one,
-`popular`; `tvctl plugins` lists `sorts`). `open`, player, `search`,
+`popular`; `tvctl search --help` lists the options of every service). `open`, player, `search`,
 `auth` and `cast code` commands need the background server; nothing starts it
 implicitly. If one fails with `server is not running`, run `tvctl server up` and
 retry. It keeps running, with or without a player, until `tvctl server down`.

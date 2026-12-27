@@ -2,7 +2,7 @@
 // over tvctl's own empty page (a data: URL, see input::home_url) while nothing plays. Lives in the
 // isolated world of input.js, which hands it the input events and the server's state.
 if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (() => {
-  const { T, SERVICES, make, icon, button, fullscreenFace, layer, middle, clock, send } = globalThis.__tvctlUi;
+  const { T, SERVICES, OPTIONS, make, icon, button, fullscreenFace, layer, middle, clock, send } = globalThis.__tvctlUi;
   const empty = location.protocol === "data:";
   // Results asked for at once; scrolling to the end asks for as many more.
   const PAGE = 30;
@@ -16,8 +16,9 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   let asked = ""; // which search is on screen
   let recent = []; // watched items, newest first: { url, service, title, image?, position?, duration?, start?, finished }
   let deep = false; // scrolled into the results: they have the whole page
-  let services = [];
-  let service = null; // the marked one
+  let services = []; // { name, options: [{ name, default, values }] }
+  let service = null; // the name of the marked one
+  let picked = {}; // its options: { kind?, site?, sort? }, one of them at a time; none is the default
   let focusing = false; // this press put the cursor in the field
 
   function build() {
@@ -26,6 +27,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     el.input.spellcheck = false;
     el.input.autocomplete = "off";
     el.field = make("div", "field", [icon("search"), el.input], "field");
+    el.picks = make("div", "picks");
     el.line = make("div", "line");
     el.heading = make("h3", "", [T("Results", "検索結果")]);
     el.cards = make("div", "cards");
@@ -41,7 +43,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     el.back.hidden = el.stop.hidden = empty;
     root = layer("__tvctl_home", make("div", "ui on home", [
       el.empty,
-      make("div", "find", [el.field, el.line, el.heading, el.cards, el.watched, el.recent]),
+      make("div", "find", [make("div", "top", [el.field, el.picks]), el.line, el.heading, el.cards, el.watched, el.recent]),
       el.services,
       make("div", "corner", [el.back, el.stop, el.fullscreen]),
     ]));
@@ -104,11 +106,19 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     return card("recent", i, r, about, over);
   }
   function drawServices() {
-    el.services.replaceChildren(...services.map((name) => {
+    el.services.replaceChildren(...services.map(({ name }) => {
       const chip = make("div", `chip ${name === service ? "now" : ""}`, [label(name)], "service");
       chip.dataset.name = name;
       return chip;
     }));
+    const { options } = services.find((s) => s.name === service) || { options: [] };
+    el.picks.replaceChildren(...options.map((o) => make("div", "pick", [...(o.default ? [] : [null]), ...o.values].map((v) => {
+      const on = v === (picked[o.name] || o.default);
+      const pick = make("div", on ? "now" : "", [v ? OPTIONS[v] || v : T("All", "すべて")], "pick");
+      pick.dataset.option = o.name;
+      pick.dataset.value = v || "";
+      return pick;
+    }))));
   }
   /// What was heard, what was searched for it and what was chosen, as far as it got: [class, parts].
   function line(s) {
@@ -154,17 +164,21 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
     recent = s.recent || [];
     const known = Object.keys(SERVICES);
     const place = (name) => (known.includes(name) ? known.indexOf(name) : known.length);
-    services = [...s.services].sort((a, b) => place(a) - place(b));
+    services = [...s.services].sort((a, b) => place(a.name) - place(b.name));
     const now = search ? JSON.stringify([search.service, search.query, search.kind, search.site, search.sort]) : "";
     // What the user is typing stays, unless something else was searched meanwhile.
     if (now !== asked) {
       asked = now;
       service = search.service;
+      picked = { kind: search.kind, site: search.site, sort: search.sort };
       el.input.value = search.query;
       el.cards.scrollTop = 0;
       deep = false;
     }
-    if (!services.includes(service)) service = services[0] ?? null;
+    if (!services.some((s) => s.name === service)) {
+      service = services[0] ? services[0].name : null;
+      picked = {};
+    }
     drawServices();
     // Told in the middle when nothing else is there.
     el.empty.hidden = !!search || recent.length > 0;
@@ -185,7 +199,7 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
   const find = (request) => send({ cmd: "search", kind: null, site: null, sort: null, limit: PAGE, ...request });
   function findTyped() {
     const query = el.input.value.trim();
-    if (query && service) find({ service, query });
+    if (query && service) find({ service, query, ...picked });
   }
   /// The end of the results is near: asks for more of the same.
   function more() {
@@ -207,7 +221,13 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
         send({ cmd: "open", url, start, subtitles: null });
         break;
       }
+      case "pick":
+        picked = { [target.dataset.option]: target.dataset.value || null };
+        drawServices();
+        findTyped();
+        break;
       case "service":
+        if (service !== target.dataset.name) picked = {};
         service = target.dataset.name;
         drawServices();
         findTyped();
@@ -268,12 +288,17 @@ if (!globalThis.__tvctlHome && window.top === window) globalThis.__tvctlHome = (
       show();
     }).observe(document, { childList: true });
   }
-  /// Middle of a control, for the tests: a name of `el`, "card 2", "recent 1" or "service youtube".
+  /// Middle of a control, for the tests: a name of `el`, "card 2", "recent 1", "service youtube", "pick popular", or
+  /// "picked popular" for a marked one.
   function where(name) {
     if (!on) return null;
     const [what, which] = name.split(" ");
     if (what === "card") return middle(el.cards.children[which - 1]);
     if (what === "recent" && which) return middle(el.recent.children[which - 1]);
+    if (what === "pick" || what === "picked") {
+      const picks = [...el.picks.querySelectorAll("[data-value]")];
+      return middle(picks.find((c) => c.dataset.value === (which || "") && (what === "pick" || c.classList.contains("now"))));
+    }
     if (what === "service") return middle([...el.services.children].find((c) => c.dataset.name === which));
     return el[name].childNodes.length ? middle(el[name]) : null;
   }

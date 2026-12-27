@@ -14,7 +14,7 @@ notes = [
 
 [search]
 url = "https://open.spotify.com/search/{query}"
-kinds = ["track", "album", "artist", "playlist", "episode", "show"]
+kinds = ["track", "album", "artist", "playlist", "show", "episode"]
 
 [search.kind_urls]
 track = "https://open.spotify.com/search/{query}/tracks"

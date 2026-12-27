@@ -88,6 +88,15 @@ pub struct Search {
     pub sort_urls: BTreeMap<String, String>,
 }
 
+/// `--kind`, `--site` or `--sort` of a service.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SearchOption {
+    pub name: &'static str,
+    /// The value that is the same as none; a kind has no such value.
+    pub default: Option<String>,
+    pub values: Vec<String>,
+}
+
 /// The default order of search results: the service's relevance order.
 pub const DEFAULT_SORT: &str = "relevance";
 
@@ -121,6 +130,35 @@ impl Search {
         std::iter::once(DEFAULT_SORT)
             .chain(self.sorts.iter().map(String::as_str))
             .collect()
+    }
+
+    /// What a search can be narrowed to or ordered by, as `tvctl search` takes
+    /// it and the home shows it.
+    fn options(&self, main_site: &str) -> Vec<SearchOption> {
+        let mut options = Vec::new();
+        let mut add = |name, default: Option<&str>, others: Vec<&String>| {
+            if !others.is_empty() {
+                let others = others.into_iter().cloned();
+                options.push(SearchOption {
+                    name,
+                    default: default.map(str::to_string),
+                    values: default
+                        .map(str::to_string)
+                        .into_iter()
+                        .chain(others)
+                        .collect(),
+                });
+            }
+        };
+        let kinds = self.kinds.iter();
+        add(
+            "kind",
+            None,
+            kinds.filter(|k| self.kind_urls.contains_key(*k)).collect(),
+        );
+        add("site", Some(main_site), self.site_urls.keys().collect());
+        add("sort", Some(DEFAULT_SORT), self.sorts.iter().collect());
+        options
     }
 
     /// The search page for `query`: of one `kind`, of another `site`, or in a
@@ -309,6 +347,11 @@ impl Plugin {
             }
             v
         });
+        let options = self.search_options();
+        let values = |name| {
+            let option = options.iter().find(|o| o.name == name);
+            option.map_or(&[][..], |o| &o.values)
+        };
         serde_json::json!({
             "name": m.name,
             "description": m.description,
@@ -324,13 +367,24 @@ impl Plugin {
             "search": m.search.as_ref().map(|s| serde_json::json!({
                 "command": format!("tvctl search {} <query>", m.name),
                 "kinds": s.kinds,
-                "kind_filter": s.kind_urls.keys().collect::<Vec<_>>(),
-                "sites": s.site_urls.keys().collect::<Vec<_>>(),
+                "kind_filter": values("kind"),
+                "sites": values("site"),
                 "sorts": s.sort_names(),
             })),
             "notes": m.notes,
             "source": self.source,
         })
+    }
+
+    /// See `Search::options`.
+    pub fn search_options(&self) -> Vec<SearchOption> {
+        let main = self
+            .manifest
+            .auth
+            .as_ref()
+            .map_or("main", |a| a.main_site());
+        let search = self.manifest.search.as_ref();
+        search.map(|s| s.options(main)).unwrap_or_default()
     }
 
     /// Hosts sent to the region's proxy (with subdomains); empty without a region.
@@ -554,6 +608,28 @@ impl Registry {
         }
         s.trim_end().to_string()
     }
+
+    /// The services with search and their options, for `tvctl search --help`.
+    pub fn search_help(&self) -> String {
+        let mut s = String::from("Services and their options (one of them at a time):\n");
+        for p in self.plugins.iter().filter(|p| p.manifest.search.is_some()) {
+            let options: Vec<String> = p
+                .search_options()
+                .iter()
+                .map(|o| {
+                    let default = o.default.as_deref().unwrap_or("all kinds");
+                    format!("--{} {} (default: {default})", o.name, o.values.join("|"))
+                })
+                .collect();
+            let options = if options.is_empty() {
+                "(none)".to_string()
+            } else {
+                options.join("  ")
+            };
+            s.push_str(&format!("  {:<12} {options}\n", p.name()));
+        }
+        s.trim_end().to_string()
+    }
 }
 
 fn parse_url(input: &str) -> Result<Url> {
@@ -656,6 +732,40 @@ mod tests {
         assert!(
             format!("{e}").contains("(sorts: relevance, popular)"),
             "{e}"
+        );
+    }
+
+    #[test]
+    fn every_search_option_works_and_has_a_name_on_screen() {
+        let registry = Registry::load_with(None).unwrap();
+        let ui = include_str!("ui/parts.js");
+        let mut seen = Vec::new();
+        for p in registry.plugins() {
+            let Some(search) = &p.manifest.search else {
+                continue;
+            };
+            for o in p.search_options() {
+                assert!(registry.search_help().contains(&o.values.join("|")));
+                for v in &o.values {
+                    let v = (Some(v) != o.default.as_ref()).then_some(v.as_str());
+                    let of = |name| v.filter(|_| o.name == name);
+                    let url = search.page_url("x", of("kind"), of("site"), of("sort"));
+                    assert!(url.is_ok(), "{} {o:?}: {url:?}", p.name());
+                }
+                for v in &o.values {
+                    assert!(ui.contains(&format!(" {v}: T(")), "no name for {v}");
+                }
+                seen.push(format!("{} {} {}", p.name(), o.name, o.values.join("|")));
+            }
+        }
+        assert_eq!(
+            seen,
+            [
+                "primevideo site us|jp",
+                "spotify kind track|album|artist|playlist|show|episode",
+                "tver kind series|episode",
+                "youtube sort relevance|popular",
+            ]
         );
     }
 

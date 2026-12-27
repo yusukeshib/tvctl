@@ -49,6 +49,7 @@ login_mode = "controlled"
 [search]
 url = "{site}/search?q={{query}}"
 kinds = ["video"]
+sorts = ["popular"]
 "#
             ),
         )

@@ -1216,6 +1216,24 @@ fn search_on_the_home() {
     eventually("30 of them", wait, || {
         status()["search"]["results"].as_array().unwrap().len() == 30
     });
+    // An option of the service searches again; the command line moves the mark too.
+    eventually("the default", wait, || {
+        place(&env, "__tvctlHome", "picked relevance").is_some()
+    });
+    press("pick popular");
+    eventually("the other order", wait, || {
+        let s = &status()["search"];
+        s["sort"] == "popular" && s["results"][0]["title"] == "fine popular1"
+    });
+    eventually("its mark", wait, || {
+        place(&env, "__tvctlHome", "picked popular").is_some()
+    });
+    shot("options.png");
+    env.ok(&["search", "fake", "fine", "--sort", "relevance"]);
+    assert!(status()["search"]["sort"].is_null());
+    eventually("the mark back", wait, || {
+        place(&env, "__tvctlHome", "picked relevance").is_some()
+    });
     // What has no search changes nothing on screen.
     env.ok(&["home", "off"]);
     assert!(

@@ -358,13 +358,22 @@ impl Router {
                 sort,
                 limit,
             } => {
-                let asked = Asked {
+                let mut asked = Asked {
                     service,
                     query,
                     kind,
                     site,
                     sort,
                 };
+                // The default by its name is the same search as without.
+                let plugin = self.registry.get(&asked.service);
+                for o in plugin.map(Plugin::search_options).unwrap_or_default() {
+                    match o.name {
+                        "site" => drop(asked.site.take_if(|v| Some(&*v) == o.default.as_ref())),
+                        "sort" => drop(asked.sort.take_if(|v| Some(&*v) == o.default.as_ref())),
+                        _ => {}
+                    }
+                }
                 self.search(&asked, limit)
             }
         }
@@ -611,7 +620,7 @@ impl Router {
                 let services = self.registry.plugins().iter();
                 state["services"] = services
                     .filter(|p| p.manifest.search.is_some())
-                    .map(|p| p.name())
+                    .map(|p| json!({ "name": p.name(), "options": p.search_options() }))
                     .collect();
             }
             state["feedback"] = json!(feedback);
