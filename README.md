@@ -341,6 +341,24 @@ From `open` until the content plays, the window shows a spinner, also while the
 VPN of a regional service connects (the window opens before that). When the VPN
 fails, what the player showed before stays.
 
+## Mouse and keyboard
+
+The site in the player window gets no mouse or keyboard input. tvctl takes it,
+and it does the same in every service:
+
+| Input | Action |
+|---|---|
+| Space, click | play / pause |
+| Left / Right | 10 seconds back / forward |
+| Up / Down | volume |
+| F, double click | fullscreen on / off |
+
+Everything else is ignored, except a click on an ad's skip button and the macOS
+shortcuts to close, quit, minimize, hide and switch windows (Cmd+W, Q, M, H, `).
+When a page needs the user ("Are you still watching?", a profile choice),
+`tvctl unlock` lets input through for 5 minutes, or until `tvctl lock` or the
+next `open`. Login windows are not affected.
+
 ## Blackout
 
 In fullscreen, the mouse cursor hides after 10 seconds without movement.
