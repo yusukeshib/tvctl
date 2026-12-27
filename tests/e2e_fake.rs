@@ -984,8 +984,76 @@ fn control_bar() {
     eventually("bar hidden", wait, || place("toggle").is_none());
     // A service without an action has no button for it.
     open(&env, "/v", &[]);
-    press("stop");
-    eventually("the home", wait, || no_player(&env) && at_home(&env));
+    // The home comes over the player, which goes on.
+    let home = || env.ok(&["status"])["home"] == true;
+    let on_home = |name: &str| {
+        eventually(name, wait, || {
+            self::place(&env, "__tvctlHome", name).is_some()
+        });
+        let (x, y) = self::place(&env, "__tvctlHome", name).unwrap();
+        for ty in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            mouse(ty, x, y);
+        }
+    };
+    press("home");
+    eventually("the home", wait, home);
+    assert_eq!(status("state"), "playing");
+    on_home("back");
+    eventually("the video", wait, || !home());
+    // The same from the command line.
+    assert_eq!(env.ok(&["home", "on"])["home"], true);
+    eventually("the home on screen", wait, || {
+        self::place(&env, "__tvctlHome", "back").is_some()
+    });
+    if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+        let shot = std::path::Path::new(&dir).join("home-over-video.png");
+        env.ok(&["screenshot", shot.to_str().unwrap()]);
+    }
+    assert_eq!(env.ok(&["home", "off"])["home"], false);
+    eventually("the home gone", wait, || {
+        self::place(&env, "__tvctlHome", "back").is_none()
+    });
+    // `open` takes it away too.
+    env.ok(&["home", "on"]);
+    assert_eq!(open(&env, "/video/2", &[])["home"], false);
+    env.ok(&["home", "on"]);
+    on_home("stop");
+    eventually("the empty home", wait, || no_player(&env) && at_home(&env));
+    assert!(env.err(&["home", "off"]).contains("nothing is playing"));
+    assert_eq!(env.ok(&["home", "on"])["home"], true);
+}
+
+/// A command shows on screen what it did, also when it came from the command line.
+#[test]
+#[ignore = "opens windows; run with --ignored"]
+fn feedback() {
+    let env = Env::new();
+    env.up_windowed();
+    open(&env, "/video/1", &[]);
+    let shown = |name: &str| {
+        eventually(name, Duration::from_secs(5), || {
+            place(&env, "__tvctlFlash", name).is_some()
+        });
+    };
+    env.ok(&["pause"]);
+    shown("pause");
+    if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+        let shot = std::path::Path::new(&dir).join("flash.png");
+        env.ok(&["pause"]);
+        env.ok(&["screenshot", shot.to_str().unwrap()]);
+    }
+    env.ok(&["toggle"]);
+    shown("play");
+    env.ok(&["seek", "+10"]);
+    shown("rotate-cw");
+    env.ok(&["volume", "40"]);
+    shown("volume-2");
+    env.ok(&["mute"]);
+    shown("volume-x");
+    // Reading shows nothing.
+    env.ok(&["subtitles", "list"]);
+    std::thread::sleep(Duration::from_secs(1));
+    shown("volume-x");
 }
 
 /// The window is there from `server up` on and shows the home while nothing plays.

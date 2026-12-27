@@ -146,8 +146,18 @@ impl player_host::Host for Router {
     }
 
     fn player(&self, token: u64, action: PlayerAction) -> Result<Value, HostError> {
+        let feedback = input::feedback(&Request::Player {
+            action: action.clone(),
+        });
         let action = serde_json::to_value(action).expect("serializable");
-        self.chrome.action(Some(token), action).map_err(host_error)
+        let result = self
+            .chrome
+            .action(Some(token), action)
+            .map_err(host_error)?;
+        if feedback.is_some() {
+            self.chrome.changed(feedback);
+        }
+        Ok(result)
     }
 
     fn close(&self, token: u64) -> Result<(), HostError> {
@@ -177,7 +187,26 @@ fn err(e: anyhow::Error) -> String {
 }
 
 impl Router {
+    /// Runs a command, wherever it came from (the command line or the controls
+    /// on screen), and has the page show what it did.
     fn handle(&self, req: Request) -> Result<Value, String> {
+        let feedback = input::feedback(&req);
+        let window = matches!(req, Request::Window { .. });
+        let open = matches!(req, Request::Open { .. });
+        let result = self.run_command(req);
+        match (&result, feedback) {
+            (Ok(_), Some(did)) => self.chrome.changed(Some(did)),
+            (Ok(_), None) if window => self.chrome.changed(None),
+            (Err(e), did) if did.is_some() || window || (open && self.chrome.has_player()) => {
+                self.chrome.changed(Some(json!({ "error": e })));
+            }
+            // The home tells of a failed `open`; `open`, `home` and `stop` tell the page themselves.
+            _ => {}
+        }
+        result
+    }
+
+    fn run_command(&self, req: Request) -> Result<Value, String> {
         match req {
             Request::Ping => Ok(self.info()),
             Request::Shutdown => {
@@ -218,6 +247,7 @@ impl Router {
             }
             Request::Player { action } => self.player(action),
             Request::Window { opts } => self.chrome.window(&opts).map_err(err),
+            Request::Home { on } => self.chrome.home(on).map_err(err),
             Request::Stop => self.chrome.close(None).map_err(err),
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
             Request::Cdp { method, params } => self.chrome.cdp(&method, params).map_err(err),
@@ -327,25 +357,56 @@ impl Router {
         self.chrome.action(None, value).map_err(err)
     }
 
-    /// Runs what the user did with the mouse in the player window and answers
-    /// with the player's status and the actions it has.
+    /// Runs what the user did with the mouse in the player window. The page
+    /// hears of it like of any other command; only lists are answered to it.
     fn input(&self, request: &input::Request) {
-        let result = input::parse(&request.payload).and_then(|r| self.handle(r));
-        let answer = match result {
-            Ok(mut v) => {
-                v["actions"] = v["service"]
-                    .as_str()
-                    .and_then(|s| self.registry.get(s))
-                    .map(|p| json!(p.manifest.actions))
-                    .unwrap_or_else(|| json!([]));
-                v
-            }
+        let command = match input::parse(&request.payload) {
+            Ok(Request::Player {
+                action: PlayerAction::Status,
+            }) => return self.chrome.changed(None),
+            Ok(command) => command,
+            Err(e) => return log!("input: {}: {e}", request.payload),
+        };
+        let list = matches!(command, Request::Player { .. }) && input::feedback(&command).is_none();
+        match self.handle(command) {
+            Ok(v) if list => self.chrome.answer_input(&request.context, &v),
+            Ok(_) => {}
             Err(e) => {
                 log!("input: {}: {e}", request.payload);
-                json!({ "error": e })
+                if list {
+                    self.chrome.changed(Some(json!({ "error": e })));
+                }
             }
-        };
-        self.chrome.answer_input(&request.context, &answer);
+        }
+    }
+
+    /// Gives the page the state after each change, in order. Never returns.
+    fn show_changes(&self, changes: &std::sync::mpsc::Receiver<Option<Value>>) {
+        while let Ok(mut feedback) = changes.recv() {
+            while let Ok(next) = changes.try_recv() {
+                feedback = next.or(feedback);
+            }
+            // The page is on its way out.
+            if self.chrome.opening() {
+                continue;
+            }
+            let mut state = match self.chrome.status() {
+                Ok(state) => state,
+                // Its error is still told.
+                Err(e) => {
+                    log!("state for the page: {e:#}");
+                    json!({})
+                }
+            };
+            state["actions"] = state["service"]
+                .as_str()
+                .and_then(|s| self.registry.get(s))
+                .map_or_else(|| json!([]), |p| json!(p.manifest.actions));
+            state["feedback"] = json!(feedback);
+            if let Err(e) = self.chrome.show_state(&state) {
+                log!("showing the state: {e:#}");
+            }
+        }
     }
 
     fn info(&self) -> Value {
@@ -680,9 +741,10 @@ pub fn run() -> Result<()> {
     let _ = std::fs::remove_file(&socket);
     let listener =
         UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
+    let (changed, changes) = std::sync::mpsc::channel();
     let router = Arc::new(Router {
         registry,
-        chrome: chrome::Backend::new(),
+        chrome: chrome::Backend::new(changed),
         duck: duck::Duck::new(duck::load()),
         cast: cast::Cast::new(cast::load()),
         airplay: airplay::Airplay::new(airplay::load()),
@@ -716,6 +778,8 @@ pub fn run() -> Result<()> {
             input_host.input(&request);
         }
     });
+    let state_host = router.clone();
+    std::thread::spawn(move || state_host.show_changes(&changes));
     let window_host = router.clone();
     std::thread::spawn(move || window_host.chrome.keep_window());
     let duck_host = router.clone();

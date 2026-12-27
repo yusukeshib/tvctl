@@ -1,14 +1,14 @@
 /* Sizes follow the window height, so the bar looks the same on a TV and in a small window. */
-:host { --s: 1.9vh; --m: 2.4vh; --l: 3.4vh; --dim: #ffffffa8; --line: #ffffff38; --accent: #fff; }
+:host { --s: 1.9vh; --m: 2.4vh; --l: 3.4vh; --dim: #ffffffa8; --line: #ffffff38; --accent: #fff; --home: #000000a6; --shade: #000000a6; }
 * { box-sizing: border-box; margin: 0; }
 .ui { position: absolute; inset: 0; color: #fff; font-family: -apple-system, system-ui, "Hiragino Sans", sans-serif; font-size: var(--m); line-height: 1.35; opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; user-select: none; }
 .ui.on { opacity: 1; visibility: visible; }
-.home { background: #000; pointer-events: auto; }
+.home { background: var(--home); pointer-events: auto; }
 .middle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1vh; }
 .middle .title { color: var(--dim); }
 .middle .sub { max-width: 80%; }
 /* The same place as the last button of the bar. */
-.corner { position: absolute; right: 4vh; bottom: 3.6vh; }
+.corner { position: absolute; right: 4vh; bottom: 3.6vh; display: flex; gap: .8vh; }
 .bar { position: absolute; inset: auto 0 0; padding: 14vh 4vh 2.4vh; background: linear-gradient(transparent, #000000e0); }
 .bar > div:not(.space), .menu { pointer-events: auto; }
 .title { font-size: var(--l); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -41,4 +41,11 @@ svg { width: 3.2vh; height: 3.2vh; fill: none; stroke: currentColor; stroke-widt
 .item svg { width: 2.4vh; height: 2.4vh; visibility: hidden; }
 .item.now svg { visibility: visible; }
 .item.over { background: #ffffff1f; }
+.flash { position: absolute; top: 50%; display: flex; flex-direction: column; align-items: center; gap: 1.4vh; color: #fff; font: 600 var(--l)/1.35 -apple-system, system-ui, "Hiragino Sans", sans-serif; animation: flash .8s both; }
+.flash.error { color: #ff9a8f; animation-duration: 3s; }
+.flash div { width: 17vh; height: 17vh; border-radius: 50%; background: var(--shade); display: grid; place-items: center; }
+.flash svg { width: 8vh; height: 8vh; }
+.flash.fill svg { fill: currentColor; }
+.flash b { padding: .6vh 2.2vh; border-radius: 3vh; background: var(--shade); max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes flash { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.8); } 15%, 56% { opacity: 1; transform: translate(-50%, -50%); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.15); } }
 [hidden] { display: none !important; }

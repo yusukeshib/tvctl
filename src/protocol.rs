@@ -22,6 +22,10 @@ pub enum Request {
     Window {
         opts: WindowOpts,
     },
+    /// Show the home over what plays, or take it away.
+    Home {
+        on: bool,
+    },
     Stop,
     /// Evaluate JavaScript in the player page (plugin development).
     Eval {

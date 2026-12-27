@@ -2,30 +2,22 @@
 // the isolated world of input.js, which hands it the mouse events (the site never sees them), and it
 // only sends requests to the server, the ones the CLI sends.
 if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
-  const { ja, T, make, icon, face, fullscreenFace, layer, middle } = globalThis.__tvctlUi;
+  const { T, QUALITIES, make, icon, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send } = globalThis.__tvctlUi;
   const HIDE_MS = 3000;
-  const POLL_MS = 1000;
   const SERVICES = { youtube: "YouTube", tver: "TVer", netflix: "Netflix", primevideo: "Prime Video", crunchyroll: "Crunchyroll", spotify: "Spotify", airplay: "AirPlay" };
-  const QUALITIES = { highres: "4320p", hd2160: "2160p", hd1440: "1440p", hd1080: "1080p", hd720: "720p", large: "480p", medium: "360p", small: "240p", tiny: "144p", auto: T("Auto", "自動") };
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
   let host = null;
   let root = null;
   const el = {};
-  let data = null; // the last answer: { service, player, window, actions }
+  let data = null; // the server's last state: { service, player, window, actions }
   let at = 0; // when it came
-  let waiting = false;
   let timer = null;
   let lastMove = 0;
   let pointer = null;
   let drag = null; // { slider, to }
   let menu = null; // the action whose menu is open
-  let error = null;
 
-  const send = (request) => {
-    waiting = true;
-    globalThis.__tvctlUi.send(request);
-  };
   const act = (action) => send({ cmd: "player", action });
 
   const button = (name, act, label, cls) => (el[act] = globalThis.__tvctlUi.button(name, act, label, cls));
@@ -39,7 +31,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     el.line = make("div", "seek", [el.now, slider("position"), el.end]);
     el.volumes = make("div", "volume", [button("volume-2", "mute", ""), slider("volume")]);
     const row = make("div", "row", [
-      make("div", "group", [button("house", "stop", T("Home", "ホーム"))]),
+      make("div", "group", [button("house", "home", T("Home", "ホーム"))]),
       make("div", "group mid", [
         button("skip-back", "previous", T("Previous", "前へ")),
         button("rotate-ccw", "back", T("Back 10 s", "10秒戻す")),
@@ -63,25 +55,16 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     host = root.host;
   }
 
-  const clock = (s) => {
-    s = Math.max(0, Math.floor(s));
-    const two = (n) => String(n).padStart(2, "0");
-    const h = Math.floor(s / 3600);
-    return (h ? `${h}:${two(Math.floor(s / 60) % 60)}` : `${Math.floor(s / 60)}`) + `:${two(s % 60)}`;
-  };
-  const text = (v) => (v && typeof v === "object" ? v.title || v.name : v) || "";
   const fill = (s, share) => s.style.setProperty("--at", String(Math.min(1, Math.max(0, share || 0))));
 
   function draw() {
     if (!host || !data) return;
     const p = data.player || {};
     const can = (a) => data.actions.includes(a);
-    const episode = text(p.episode);
-    el.title.textContent = episode || text(p.title);
-    el.sub.textContent = error || [episode ? text(p.title) : text(p.series) || text(p.artist) || text(p.author), SERVICES[data.service] || data.service].filter(Boolean).join(" ・ ");
-    el.sub.classList.toggle("error", !!error);
-    const playing = p.state === "playing" || p.state === "buffering";
-    face(el.toggle, playing ? "pause" : "play", playing ? T("Pause", "一時停止") : T("Play", "再生"));
+    el.title.textContent = heading(p);
+    el.sub.textContent = [text(p.episode) ? text(p.title) : text(p.series) || text(p.artist) || text(p.author), SERVICES[data.service] || data.service].filter(Boolean).join(" ・ ");
+    const on = playing(p);
+    face(el.toggle, on ? "pause" : "play", on ? T("Pause", "一時停止") : T("Play", "再生"));
     const full = !!(data.window && data.window.fullscreen);
     fullscreenFace(el.fullscreen, full);
     const muted = !!p.muted || p.volume === 0;
@@ -110,13 +93,6 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
 
   // --- menus
 
-  const names = (() => {
-    try { return new Intl.DisplayNames([ja ? "ja" : "en"], { type: "language" }); } catch (_) { return null; }
-  })();
-  const language = (code, name) => {
-    try { return (names && names.of(code)) || name || code; } catch (_) { return name || code; }
-  };
-  const code = (v) => (v && typeof v === "object" ? v.language : v) || null;
   function languages(tracks) {
     const seen = new Set();
     const list = (tracks || []).map((t) => (typeof t === "string" ? { language: t } : t)).filter((t) => code(t) && !seen.has(code(t)) && seen.add(code(t)));
@@ -183,7 +159,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
       case "forward": act({ action: "seek", seconds: 10, relative: true }); break;
       case "mute": act({ action: "volume", level: null, muted: !p.muted }); break;
       case "fullscreen": send({ cmd: "window", opts: { fullscreen: "toggle" } }); break;
-      case "stop": send({ cmd: "stop" }); break;
+      case "home": send({ cmd: "home", on: true }); break;
       default: act({ action: name });
     }
     draw();
@@ -192,7 +168,7 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     const p = data.player;
     const { slider: s, to } = drag;
     drag = null;
-    // Shown right away; the next answer confirms it.
+    // Shown right away; the next state confirms it.
     if (s === "position") {
       p.current_time = to * p.duration;
       at = Date.now();
@@ -245,9 +221,9 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     act({ action: "status" });
   }
   function hide() {
+    if (!shown()) return;
     clearInterval(timer);
     timer = null;
-    error = null;
     close();
     el.ui.classList.remove("on");
   }
@@ -256,30 +232,26 @@ if (!globalThis.__tvctlBar) globalThis.__tvctlBar = (() => {
     if (!drag && !menu && idle > HIDE_MS && !root.over) return hide();
     // Left alone on a button or with an open menu, it still goes.
     if (!drag && idle > HIDE_MS * 5) return hide();
-    if (!waiting && Date.now() - at > POLL_MS) act({ action: "status" });
     draw();
   }
-  /// The server's answer to a request.
-  function answer(r) {
-    waiting = false;
-    if (!host) return;
-    if (r.error) {
-      error = r.error;
-      setTimeout(() => { error = null; }, 5000);
-    } else {
-      data = r;
-      at = Date.now();
-      const p = r.player || {};
-      if (p.tracks) open("subtitles", r);
-      else if (p.audio_tracks) open("audio", r);
-    }
-    if (data && shown()) el.ui.classList.add("on");
+  /// The server's state.
+  function state(s) {
+    data = s;
+    at = Date.now();
+    if (shown()) el.ui.classList.add("on");
     draw();
+  }
+  /// The languages a menu asked for.
+  function answer(r) {
+    const p = r.player || {};
+    if (!shown()) return;
+    if (p.tracks) open("subtitles", r);
+    else if (p.audio_tracks) open("audio", r);
   }
   /// Middle of a control, for the tests.
   function where(name) {
     const e = name.startsWith("item:") ? [...el.menu.querySelectorAll(".item")].find((i) => i.dataset.value === name.slice(5)) : el[name];
     return el.ui && el.ui.classList.contains("on") ? middle(e) : null;
   }
-  return { handle, show, answer, where };
+  return { get shown() { return shown(); }, handle, show, hide, state, answer, where };
 })();

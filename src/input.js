@@ -1,6 +1,8 @@
 // Input control: mouse and keyboard input in the player window never reaches the site. It is taken
 // here first: the control bar (ui/bar.js) or the home (ui/home.js) gets the mouse, a click beside the
-// bar is play / pause, and keys do nothing. Runs in every frame before the site's scripts, in an isolated world, so the site can neither see nor call it.
+// bar is play / pause, and keys do nothing. The other way, the server's state comes in here after
+// every command and is handed to them. Runs in every frame before the site's scripts, in an isolated
+// world, so the site can neither see nor call it.
 if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   // Close, quit, minimize, hide and switch windows stay with Chrome and macOS.
   const SYSTEM_KEYS = ["KeyW", "KeyQ", "KeyM", "KeyH", "Backquote"];
@@ -15,7 +17,39 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
   const SKIP_AD = "[class*='skip-ad'], [class*='ad-skip']";
   let unlockedUntil = __TVCTL_UNLOCKED_UNTIL__;
   let pressed = false;
-  const ui = globalThis.__tvctlHome || globalThis.__tvctlBar;
+  const bar = globalThis.__tvctlBar;
+  const home = globalThis.__tvctlHome;
+  const ui = () => (home && home.on ? home : bar);
+
+  // --- state
+
+  function state(s) {
+    if (s.window) {
+      home.state(s);
+      bar.state(s);
+      if (home.on) bar.hide();
+    }
+    if (s.feedback) globalThis.__tvctlFlash.show(s.feedback, s.player);
+  }
+  const ask = () => globalThis.__tvctlUi.send({ cmd: "player", action: { action: "status" } });
+  // What changes without a command: an ad, the end, the site's own doing, macOS's fullscreen button.
+  let asking = null;
+  function changed() {
+    if (!home.on && !bar.shown) return;
+    clearTimeout(asking);
+    asking = setTimeout(ask, 150);
+  }
+  if (window.top === window) {
+    const MEDIA = ["play", "playing", "pause", "waiting", "ended", "seeked", "ratechange", "volumechange", "durationchange", "loadedmetadata"];
+    for (const type of MEDIA) window.addEventListener(type, changed, true);
+    // From blackout.js, which reads the adapter: also for players without an element in the page.
+    document.addEventListener("__tvctl_changed", changed);
+    window.addEventListener("resize", changed);
+    // The page may have been loaded anew by the site, under the home.
+    window.addEventListener("load", ask);
+  }
+
+  // --- input
 
   function click(e) {
     // A press that only removed the blackout is no click on the player.
@@ -25,8 +59,8 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     if (document.getElementById("__tvctl_loading")) return;
     // A double click is one click.
     if (e.detail !== 1) return;
-    globalThis.__tvctlInputSend(JSON.stringify({ cmd: "player", action: { action: "toggle" } }));
-    globalThis.__tvctlBar.show();
+    globalThis.__tvctlUi.send({ cmd: "player", action: { action: "toggle" } });
+    bar.show();
   }
 
   function take(e) {
@@ -35,11 +69,11 @@ if (!globalThis.__tvctlInput) globalThis.__tvctlInput = (() => {
     if (e.target instanceof Element && e.target.closest(SKIP_AD)) return;
     e.stopImmediatePropagation();
     if (!(e.type.startsWith("key") && e.metaKey && SYSTEM_KEYS.includes(e.code))) e.preventDefault();
-    if (ui.handle(e)) {
+    if (ui().handle(e)) {
       if (e.type === "pointerdown") pressed = false;
     } else if (e.type === "pointerdown") pressed = e.button === 0;
     else if (e.type === "click") click(e);
   }
   for (const type of TYPES) window.addEventListener(type, take, { capture: true, passive: false });
-  return { answer: ui.answer, unlock(until) { unlockedUntil = until; } };
+  return { state, answer: bar.answer, unlock(until) { unlockedUntil = until; } };
 })();

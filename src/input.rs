@@ -27,7 +27,8 @@ pub fn page_script(until: u64) -> String {
     let bar = include_str!("ui/bar.js");
     let home = include_str!("ui/home.js");
     let input = include_str!("input.js").replace("__TVCTL_UNLOCKED_UNTIL__", &until.to_string());
-    format!("{parts}\n{bar}\n{home}\n{input}")
+    let flash = include_str!("ui/flash.js");
+    format!("{parts}\n{flash}\n{bar}\n{home}\n{input}")
 }
 
 /// The empty page of the home, which `ui/home.js` draws.
@@ -58,10 +59,25 @@ pub fn deadline(after: Duration) -> u64 {
 /// screen use.
 pub fn parse(payload: &str) -> Result<Command, String> {
     match serde_json::from_str(payload) {
-        Ok(c @ (Command::Player { .. } | Command::Window { .. } | Command::Stop)) => Ok(c),
+        Ok(
+            c @ (Command::Player { .. }
+            | Command::Window { .. }
+            | Command::Home { .. }
+            | Command::Stop),
+        ) => Ok(c),
         Ok(_) => Err("not a command of the window".to_string()),
         Err(e) => Err(format!("bad request: {e}")),
     }
+}
+
+/// What a player command shows on screen once it took effect: the command itself.
+/// None for those that only read.
+pub fn feedback(command: &Command) -> Option<Value> {
+    let Command::Player { action } = command else {
+        return None;
+    };
+    let action = serde_json::to_value(action).expect("serializable");
+    (action["action"] != "status" && action["lang"] != "list").then_some(action)
 }
 
 /// A request with the JavaScript context that gets the answer.
@@ -73,6 +89,11 @@ pub struct Request {
 /// Hands the page the answer to its request.
 pub fn answer_script(answer: &Value) -> String {
     format!("globalThis.__tvctlInput && globalThis.__tvctlInput.answer({answer})")
+}
+
+/// Hands the page the state to draw.
+pub fn state_script(state: &Value) -> String {
+    format!("globalThis.__tvctlInput && globalThis.__tvctlInput.state({state})")
 }
 
 #[cfg(test)]
@@ -88,6 +109,19 @@ mod tests {
             "{}",
         ] {
             assert!(parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn feedback_only_for_what_changes_something() {
+        let of = |payload: &str| feedback(&serde_json::from_str(payload).unwrap());
+        assert!(of(r#"{"cmd":"player","action":{"action":"pause"}}"#).is_some());
+        for quiet in [
+            r#"{"cmd":"player","action":{"action":"status"}}"#,
+            r#"{"cmd":"player","action":{"action":"audio","lang":"list"}}"#,
+            r#"{"cmd":"stop"}"#,
+        ] {
+            assert!(of(quiet).is_none(), "{quiet}");
         }
     }
 

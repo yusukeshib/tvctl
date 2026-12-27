@@ -85,6 +85,7 @@ tvctl window --layout bottom-right --size 480x270   # anchored to a corner
 tvctl window --size 1280x720 --position 100,50
 tvctl fullscreen                     # toggle (or on/off)
 tvctl screenshot shot.png            # PNG of the player window, even when covered
+tvctl home on / tvctl home off        # the home over what plays, which goes on / back to it
 tvctl stop                           # ends playback, shows the home
 
 tvctl search youtube 日本 ニュース ライブ          # => {"results": [{"kind", "title", "url", ...}]}
@@ -119,11 +120,12 @@ tvctl proxy status / tvctl proxy remove jp
 
 There is one player window, and it is there as long as the server runs: closed or
 crashed, it comes back at once. While nothing plays (after `server up` and `stop`,
-or when an `open` failed) it shows the home. `open` replaces what it shows and leaves
+or when an `open` failed) it shows the home; `tvctl home on` shows it over what plays,
+which goes on behind it. `open` replaces what it shows and leaves
 the window as it is: `tvctl fullscreen` and `tvctl window` change that, also after a
 restart (the first time, it is fullscreen). Player commands take no id: they act on
 that window. While nothing plays they fail (`nothing is playing`), except `status`,
-whose `player` is then null, `home` true and `open_error` why the last `open` failed. `stop` during an `open` cancels it.
+whose `player` is then null, `home` true (as whenever the home is shown) and `open_error` why the last `open` failed. `stop` during an `open` cancels it.
 
 `search` runs in a background tab of tvctl's Chrome (with its logins) and does
 not touch the player; open a result with `tvctl open <url>`. `tvctl plugins`
@@ -342,8 +344,23 @@ VPN of a regional service connects. When the VPN fails, what played before goes 
 The site in the player window gets no mouse or keyboard input. tvctl takes it
 and shows its own control bar, the same in every service: move the mouse to see it.
 It has the position, previous / next, 10 seconds back / forward, volume,
-subtitles, audio, speed, quality, fullscreen and home (which stops), as far as the service
+subtitles, audio, speed, quality, fullscreen and home, as far as the service
 supports them. A click beside the bar is play / pause.
+
+Everything on screen is also a command, and both do the same: the screen sends the server
+the command's request. After every command, wherever it came from, the server gives the screen
+the new state, and the screen shows for a moment what was done (or why it failed).
+
+| On screen | Command |
+|---|---|
+| Play / pause, a click on the video | `tvctl toggle` |
+| Previous / next | `tvctl prev` / `tvctl next` |
+| 10 seconds back / forward, position | `tvctl seek -10` / `+10` / `<TIME>` |
+| Volume, mute | `tvctl volume 50`, `tvctl mute` / `unmute` |
+| Subtitles, audio, speed, quality | `tvctl subtitles`, `audio`, `speed`, `quality` |
+| Fullscreen | `tvctl fullscreen` |
+| Home, back to the video | `tvctl home on` / `tvctl home off` |
+| End playback | `tvctl stop` |
 
 Everything else, keys included, is ignored, except a click on an ad's skip button and the macOS
 shortcuts to close, quit, minimize, hide and switch windows (Cmd+W, Q, M, H, `).

@@ -1,4 +1,4 @@
-// Parts shared by the control bar and the home. They live in the isolated world of input.js, so the
+// Parts shared by the control bar, the home and the flash. They live in the isolated world of input.js, so the
 // site can neither see nor call them. Built without innerHTML and style elements, which a site's
 // security policy may refuse.
 if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
@@ -75,6 +75,25 @@ if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
     const r = e.getBoundingClientRect();
     return r.width ? [r.left + r.width / 2, r.top + r.height / 2] : null;
   }
+  // --- words for the player's state
+  const QUALITIES = { highres: "4320p", hd2160: "2160p", hd1440: "1440p", hd1080: "1080p", hd720: "720p", large: "480p", medium: "360p", small: "240p", tiny: "144p", auto: T("Auto", "自動") };
+  const clock = (s) => {
+    s = Math.max(0, Math.floor(s));
+    const two = (n) => String(n).padStart(2, "0");
+    const h = Math.floor(s / 3600);
+    return (h ? `${h}:${two(Math.floor(s / 60) % 60)}` : `${Math.floor(s / 60)}`) + `:${two(s % 60)}`;
+  };
+  const text = (v) => (v && typeof v === "object" ? v.title || v.name : v) || "";
+  const names = (() => {
+    try { return new Intl.DisplayNames([ja ? "ja" : "en"], { type: "language" }); } catch (_) { return null; }
+  })();
+  const language = (code, name) => {
+    try { return (names && names.of(code)) || name || code; } catch (_) { return name || code; }
+  };
+  const code = (v) => (v && typeof v === "object" ? v.language : v) || null;
+  const playing = (p) => p.state === "playing" || p.state === "buffering";
+  const heading = (p) => text(p.episode) || text(p.title);
+
   const send = (request) => globalThis.__tvctlInputSend(JSON.stringify(request));
-  return { ja, T, make, icon, button, face, fullscreenFace, layer, middle, send };
+  return { T, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
 })();
