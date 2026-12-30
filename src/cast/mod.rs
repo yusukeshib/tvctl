@@ -2,6 +2,7 @@
 //! network see this Mac in the YouTube app's Cast menu (DIAL); what they cast is
 //! played in the tvctl player and controlled from the app (YouTube Lounge API).
 
+mod diagnose;
 pub mod dial;
 mod lounge;
 mod receiver;
