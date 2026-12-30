@@ -296,8 +296,10 @@ tvctl cast off
   that its own discovery traffic still arrives: a long-running process can
   stop receiving it while a new process still does. When that happens and a
   new socket does not help, the server replaces the process without touching
-  the player; while new processes receive nothing either, it keeps retrying
-  and shows `discovery_error` in `tvctl cast status`. If the Mac
+  the player. While new processes receive nothing either, each keeps
+  listening, checks every 5 seconds and is replaced after 30, and
+  `tvctl cast status` shows `discovery_error`; what the network looked like
+  is recorded in `tvctl-ssdp-<time>.txt` next to the server log. If the Mac
   does not appear, use `tvctl cast code` in the app under
   Settings > Watch on TV > Link with TV code.
 - YouTube only (YouTube Music casting is refused). Autoplay of recommended

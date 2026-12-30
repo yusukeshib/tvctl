@@ -32,10 +32,15 @@ const PROBE_WAIT: Duration = Duration::from_secs(2);
 const PROBE_EVERY: Duration = Duration::from_secs(30);
 /// Header that marks a check's own search.
 const PROBE_HEADER: &str = "X-TVCTL-PROBE";
-/// How long the server waits before starting another SSDP process after a new
-/// one did not receive multicast either; doubled up to `SSDP_RETRY_MAX`.
-const SSDP_RETRY_FIRST: Duration = Duration::from_secs(30);
-const SSDP_RETRY_MAX: Duration = Duration::from_secs(600);
+/// How often an SSDP process that receives no multicast checks again. It keeps
+/// listening and answering meanwhile.
+const PROBE_BLOCKED_EVERY: Duration = Duration::from_secs(5);
+/// How long an SSDP process may receive no multicast before the server
+/// replaces it with a new one.
+const REPLACE_BLOCKED_AFTER: Duration = Duration::from_secs(30);
+/// How long the server waits before starting another SSDP process after one
+/// ended by itself or could not start.
+const SSDP_RETRY: Duration = Duration::from_secs(30);
 
 /// Why phones cannot find the receiver when macOS drops its multicast from the
 /// start.
@@ -50,9 +55,11 @@ pub const MULTICAST_LOST: &str = "phones cannot find this Mac: SSDP multicast st
 enum SsdpState {
     /// Its own multicast search arrived; it answers searches.
     Ready,
-    /// Its own multicast search did not arrive at start; it exits.
+    /// Its own multicast search did not arrive at start. It still answers
+    /// searches that do arrive, and reports `Ready` once its own arrives.
     Blocked,
-    /// Multicast stopped arriving, also on a new socket; it exits.
+    /// Multicast stopped arriving, also on a new socket, or did not start to
+    /// arrive in time; it exits, to be replaced.
     Lost,
 }
 
@@ -137,8 +144,8 @@ impl Dial {
                 uuid: device.uuid.clone(),
                 port,
                 boot_id,
-                retry_first: SSDP_RETRY_FIRST,
-                retry_max: SSDP_RETRY_MAX,
+                retry: SSDP_RETRY,
+                on_blocked: Box::new(|pid| super::diagnose::record(pid, interface_addrs())),
                 current: ssdp.clone(),
                 stop: stop.clone(),
                 discovery_error: discovery_error.clone(),
@@ -240,10 +247,11 @@ struct Supervisor {
     uuid: String,
     port: u16,
     boot_id: u32,
-    /// Wait before another try after a new process failed; doubled up to
-    /// `retry_max`.
-    retry_first: Duration,
-    retry_max: Duration,
+    /// Wait before another try after a process ended by itself.
+    retry: Duration,
+    /// Called once per outage with the pid of the first new process that
+    /// receives no multicast either.
+    on_blocked: Box<dyn Fn(u32) + Send>,
     current: Arc<Mutex<Option<Child>>>,
     stop: Arc<AtomicBool>,
     discovery_error: Arc<Mutex<Option<String>>>,
@@ -264,9 +272,7 @@ impl Supervisor {
             if self.stopped() {
                 return;
             }
-            if let Some(mut child) = self.current.lock().unwrap().take() {
-                end(&mut child);
-            }
+            self.end_current();
             log!("cast: the SSDP process (pid {pid}) {why}; starting a new one");
             match self.replace() {
                 Some(next) => out = next,
@@ -276,9 +282,10 @@ impl Supervisor {
     }
 
     /// Starts SSDP processes until one receives multicast (its stdout), or
-    /// None once the receiver stops.
+    /// None once the receiver stops. One that receives none stays, listening,
+    /// until it reports `Lost`; the next one then starts right away.
     fn replace(&self) -> Option<BufReader<ChildStdout>> {
-        let mut wait = self.retry_first;
+        let mut blocked = false;
         loop {
             match spawn_ssdp(&self.program, &self.uuid, self.port, self.boot_id) {
                 Ok((child, mut out)) => {
@@ -287,49 +294,67 @@ impl Supervisor {
                     // Dial::drop sets `stop` before it takes the child: either it
                     // ends this one, or this sees `stop`.
                     if self.stopped() {
-                        if let Some(mut child) = self.current.lock().unwrap().take() {
-                            end(&mut child);
-                        }
+                        self.end_current();
                         return None;
                     }
-                    match read_state(&mut out) {
-                        Some(SsdpState::Ready) => {
-                            if self.discovery_error.lock().unwrap().take().is_some() {
-                                log!("cast: SSDP receives multicast again (pid {pid})");
-                            } else {
-                                log!("cast: the new SSDP process (pid {pid}) receives multicast");
-                            }
-                            return Some(out);
-                        }
-                        state => {
-                            if let Some(mut child) = self.current.lock().unwrap().take() {
-                                end(&mut child);
-                            }
-                            if self.stopped() {
-                                return None;
-                            }
-                            log!(
-                                "cast: the new SSDP process (pid {pid}) {}; trying again in {wait:?}",
-                                if state == Some(SsdpState::Blocked) {
-                                    "receives no multicast either"
+                    let lost = loop {
+                        match read_state(&mut out) {
+                            Some(SsdpState::Ready) => {
+                                if self.discovery_error.lock().unwrap().take().is_some() {
+                                    log!("cast: SSDP receives multicast again (pid {pid})");
                                 } else {
-                                    "ended before it was ready"
+                                    log!(
+                                        "cast: the new SSDP process (pid {pid}) receives multicast"
+                                    );
                                 }
-                            );
+                                return Some(out);
+                            }
+                            Some(SsdpState::Blocked) => {
+                                self.set_error();
+                                if !blocked {
+                                    blocked = true;
+                                    log!(
+                                        "cast: the new SSDP process (pid {pid}) receives no multicast either; it keeps listening, and new ones replace it until one does"
+                                    );
+                                    (self.on_blocked)(pid);
+                                }
+                            }
+                            Some(SsdpState::Lost) => break true,
+                            None => break false,
                         }
+                    };
+                    self.end_current();
+                    if self.stopped() {
+                        return None;
                     }
+                    if lost {
+                        continue;
+                    }
+                    log!(
+                        "cast: the new SSDP process (pid {pid}) ended; trying again in {:?}",
+                        self.retry
+                    );
                 }
-                Err(e) => log!("cast: {e:#}; trying again in {wait:?}"),
+                Err(e) => log!("cast: {e:#}; trying again in {:?}", self.retry),
             }
-            *self.discovery_error.lock().unwrap() = Some(MULTICAST_LOST.to_string());
-            let until = Instant::now() + wait;
+            self.set_error();
+            let until = Instant::now() + self.retry;
             while Instant::now() < until {
                 if self.stopped() {
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
-            wait = (wait * 2).min(self.retry_max);
+        }
+    }
+
+    fn set_error(&self) {
+        *self.discovery_error.lock().unwrap() = Some(MULTICAST_LOST.to_string());
+    }
+
+    fn end_current(&self) {
+        if let Some(mut child) = self.current.lock().unwrap().take() {
+            end(&mut child);
         }
     }
 
@@ -360,12 +385,13 @@ pub fn ssdp_main(uuid: &str, port: u16, boot_id: u32) -> Result<()> {
     let socket = ssdp_socket(&addrs).context(
         "listening for SSDP on UDP port 1900 (is another program using it exclusively?)",
     )?;
-    if !addrs.is_empty() && !receives_own_multicast(&socket, &addrs)? {
-        report(SsdpState::Blocked);
-        return Ok(());
-    }
-    report(SsdpState::Ready);
-    serve_ssdp(socket, addrs, uuid, port, boot_id, &stop);
+    let receives = addrs.is_empty() || receives_own_multicast(&socket, &addrs)?;
+    report(if receives {
+        SsdpState::Ready
+    } else {
+        SsdpState::Blocked
+    });
+    serve_ssdp(socket, addrs, uuid, port, boot_id, receives, &stop);
     Ok(())
 }
 
@@ -573,12 +599,16 @@ fn notify(socket: &UdpSocket, uuid: &str, port: u16, ids: &str, nts: &str) {
 
 /// Answers searches and announces the receiver until `stop`, or until its own
 /// multicast search stops arriving also on a new socket (it reports `Lost`).
+/// Answers searches until `stop`, or until multicast is lost. `receives`:
+/// whether the check at start arrived; if not, this reports `Ready` when a
+/// later one does.
 fn serve_ssdp(
     mut socket: UdpSocket,
     mut addrs: Vec<Ipv4Addr>,
     uuid: &str,
     port: u16,
     boot_id: u32,
+    receives: bool,
     stop: &AtomicBool,
 ) {
     let pid = std::process::id();
@@ -590,29 +620,44 @@ fn serve_ssdp(
     let mut probe: Option<(String, Instant)> = None;
     // Failed checks in a row (the first recreates the socket).
     let mut failures = 0u32;
+    // Since when this process has received none, when it did not at start.
+    let mut blocked = (!receives).then(Instant::now);
+    let mut heard_while_blocked = false;
     let mut buf = [0u8; 2048];
     while !stop.load(Ordering::SeqCst) {
         if let Some((_, sent)) = &probe
             && sent.elapsed() >= PROBE_WAIT
         {
             probe = None;
-            failures += 1;
-            if failures > 1 {
-                log!(
-                    "cast: SSDP (pid {pid}) still receives no multicast after recreating its socket"
-                );
-                report(SsdpState::Lost);
-                return;
+            if let Some(since) = blocked {
+                if since.elapsed() >= REPLACE_BLOCKED_AFTER {
+                    report(SsdpState::Lost);
+                    return;
+                }
+            } else {
+                failures += 1;
+                if failures > 1 {
+                    log!(
+                        "cast: SSDP (pid {pid}) still receives no multicast after recreating its socket"
+                    );
+                    report(SsdpState::Lost);
+                    return;
+                }
+                log!("cast: SSDP (pid {pid}) stopped receiving multicast; recreating its socket");
+                match ssdp_socket(&addrs) {
+                    Ok(fresh) => socket = fresh,
+                    Err(e) => log!("cast: recreating the SSDP socket failed: {e:#}"),
+                }
+                // Check the new socket right away.
+                last_probe = Instant::now() - PROBE_EVERY;
             }
-            log!("cast: SSDP (pid {pid}) stopped receiving multicast; recreating its socket");
-            match ssdp_socket(&addrs) {
-                Ok(fresh) => socket = fresh,
-                Err(e) => log!("cast: recreating the SSDP socket failed: {e:#}"),
-            }
-            // Check the new socket right away.
-            last_probe = Instant::now() - PROBE_EVERY;
         }
-        if probe.is_none() && !addrs.is_empty() && last_probe.elapsed() >= PROBE_EVERY {
+        let probe_every = if blocked.is_some() {
+            PROBE_BLOCKED_EVERY
+        } else {
+            PROBE_EVERY
+        };
+        if probe.is_none() && !addrs.is_empty() && last_probe.elapsed() >= probe_every {
             last_probe = Instant::now();
             match send_probe(&addrs) {
                 Ok(nonce) => probe = Some((nonce, Instant::now())),
@@ -650,8 +695,17 @@ fn serve_ssdp(
                     log!("cast: SSDP (pid {pid}) receives multicast again");
                 }
                 failures = 0;
+                if blocked.take().is_some() {
+                    report(SsdpState::Ready);
+                }
             }
             continue;
+        }
+        if blocked.is_some() && !heard_while_blocked && msg.starts_with("M-SEARCH") {
+            heard_while_blocked = true;
+            log!(
+                "cast: SSDP (pid {pid}) received a search from {peer} although its own does not arrive"
+            );
         }
         let Some(ip) = local_ip_toward(peer) else {
             continue;
@@ -986,21 +1040,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tvctl-ssdp-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // Run 0: ready, then lost. Run 1: blocked. Run 2: exits early. Run 3: ready.
-        let program = fake_ssdp(&dir, &["ready lost ", "blocked ", "", "ready "]);
+        // Run 0: ready, then lost. Run 1: blocked, then lost. Run 2: exits
+        // early. Run 3: blocked, then receives.
+        let program = fake_ssdp(
+            &dir,
+            &["ready lost ", "blocked lost ", "", "blocked ready "],
+        );
         let (child, mut out) = spawn_ssdp(&program, "u-1", 4000, 7).unwrap();
         assert_eq!(read_state(&mut out), Some(SsdpState::Ready));
         let current = Arc::new(Mutex::new(Some(child)));
         let stop = Arc::new(AtomicBool::new(false));
         let error = Arc::new(Mutex::new(None));
         let errors_seen = Arc::new(Mutex::new(Vec::new()));
+        let outages = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let supervisor = Supervisor {
             program,
             uuid: "u-1".into(),
             port: 4000,
             boot_id: 7,
-            retry_first: Duration::from_millis(300),
-            retry_max: Duration::from_millis(300),
+            retry: Duration::from_millis(300),
+            on_blocked: {
+                let outages = outages.clone();
+                Box::new(move |_| {
+                    outages.fetch_add(1, Ordering::SeqCst);
+                })
+            },
             current: current.clone(),
             stop: stop.clone(),
             discovery_error: error.clone(),
@@ -1040,6 +1104,7 @@ mod tests {
         );
         done.join().unwrap();
         assert_eq!(count(), 4, "no process started after the stop");
+        assert_eq!(outages.load(Ordering::SeqCst), 1, "one record per outage");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
