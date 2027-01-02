@@ -1356,13 +1356,15 @@ fn activity_of_a_voice_agent() {
     });
     env.ok(&[
         "activity",
-        r#"[{"icon":"x","text":"No results","state":"failed"}]"#,
+        r#"[{"icon":"x","text":"TVerで「B番」を検索 → 見つからない","state":"failed"}]"#,
     ]);
     eventually("the next card", wait, || {
-        doing("No results") && !doing("Searching B")
+        doing("TVerで「B番」を検索 → 見つからない") && !doing("Searching B")
     });
     shot("activity-player.png");
-    eventually("no activity", wait, || !doing("No results"));
+    eventually("no activity", wait, || {
+        !doing("TVerで「B番」を検索 → 見つからない")
+    });
     env.ok(&["stop"]);
     assert!(env.run(&["activity", "nonsense"]).is_err());
 }

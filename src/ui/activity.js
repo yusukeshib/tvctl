@@ -1,4 +1,4 @@
-// What a voice agent hears and does (`tvctl activity`): a card in the corner over whatever is on. The server says
+// What a voice agent hears and does (`tvctl activity`): a card at the top over whatever is on. The server says
 // when it goes, and gives it again to a new page.
 if (!globalThis.__tvctlActivity && window.top === window) globalThis.__tvctlActivity = (() => {
   const { ICONS, make, icon, layer, middle } = globalThis.__tvctlUi;

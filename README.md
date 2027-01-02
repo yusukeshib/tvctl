@@ -383,7 +383,7 @@ Login windows take input as usual.
 
 ## What a voice agent does
 
-`tvctl activity '[{"icon": "mic", "text": "...", "state": "busy"}]'` shows lines in a card at the top right, over
+`tvctl activity '[{"icon": "mic", "text": "...", "state": "busy"}]'` shows lines in a card at the top in the middle, over
 the home and over what plays, fullscreen too. Each call gives the whole card. It goes 5 seconds after the last one,
 or after a minute while a line is `busy`; `[]` takes it away. States: `done` (default), `busy`, `failed`, `faint`.
 Icons: a name in `src/ui/icons.json`.
