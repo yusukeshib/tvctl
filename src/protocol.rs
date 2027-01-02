@@ -33,6 +33,10 @@ pub enum Request {
     Heard {
         text: String,
     },
+    /// What a voice agent hears and does, shown over whatever is on.
+    Activity {
+        lines: Vec<ActivityLine>,
+    },
     /// Evaluate JavaScript in the player page (plugin development).
     Eval {
         script: String,
@@ -367,4 +371,27 @@ mod tests {
             .changes_geometry()
         );
     }
+}
+
+/// One line of `tvctl activity`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActivityLine {
+    /// A name in `ui/icons.json`; others show none.
+    #[serde(default)]
+    pub icon: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub state: ActivityState,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActivityState {
+    #[default]
+    Done,
+    /// Going on: the card stays.
+    Busy,
+    Failed,
+    /// Of little interest.
+    Faint,
 }

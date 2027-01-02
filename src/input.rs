@@ -26,7 +26,8 @@ pub fn page_script() -> String {
     let input = include_str!("input.js");
     let cursor = include_str!("cursor.js");
     let flash = include_str!("ui/flash.js");
-    format!("{cursor}\n{parts}\n{flash}\n{bar}\n{home}\n{input}")
+    let activity = include_str!("ui/activity.js");
+    format!("{cursor}\n{parts}\n{flash}\n{bar}\n{home}\n{activity}\n{input}")
 }
 
 /// The empty page of the home, which `ui/home.js` draws.
@@ -77,6 +78,12 @@ pub struct Request {
 /// Hands the page the answer to its request.
 pub fn answer_script(answer: &Value) -> String {
     format!("globalThis.__tvctlInput && globalThis.__tvctlInput.answer({answer})")
+}
+
+/// Draws what a voice agent hears and does; nothing takes it away.
+pub fn activity_script(lines: &[crate::protocol::ActivityLine]) -> String {
+    let lines = serde_json::to_string(lines).expect("serializable");
+    format!("globalThis.__tvctlActivity && globalThis.__tvctlActivity.show({lines})")
 }
 
 /// Hands the page the state to draw.

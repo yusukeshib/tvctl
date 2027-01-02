@@ -381,6 +381,13 @@ No command lets input through. Netflix's choice of a profile is made by tvctl (t
 for kids), and "Are you still watching?" on Netflix and YouTube is a pause: playing goes on.
 Login windows take input as usual.
 
+## What a voice agent does
+
+`tvctl activity '[{"icon": "mic", "text": "...", "state": "busy"}]'` shows lines in a card at the top right, over
+the home and over what plays, fullscreen too. Each call gives the whole card. It goes 5 seconds after the last one,
+or after a minute while a line is `busy`; `[]` takes it away. States: `done` (default), `busy`, `failed`, `faint`.
+Icons: a name in `src/ui/icons.json`.
+
 ## Mouse cursor
 
 In fullscreen, the mouse cursor hides after 3 seconds without movement.

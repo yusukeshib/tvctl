@@ -21,7 +21,9 @@ use crate::duck;
 use crate::input;
 use crate::player_host::{self, HostError};
 use crate::plugin::{Plugin, Registry};
-use crate::protocol::{PlayerAction, Request, Response, Switch, WindowOpts};
+use crate::protocol::{
+    ActivityLine, ActivityState, PlayerAction, Request, Response, Switch, WindowOpts,
+};
 use crate::proxy;
 use crate::recent::{self, Recent};
 
@@ -52,6 +54,8 @@ struct Router {
     recent: Recent,
     /// Words a voice agent heard, until a search takes them or `HEARD` is over.
     heard: Mutex<Option<(String, Instant)>>,
+    /// What a voice agent does, on its way to the screen.
+    activity: std::sync::mpsc::Sender<Vec<ActivityLine>>,
 }
 
 /// A search, without how many results it wants.
@@ -97,6 +101,13 @@ const REAP_EVERY: Duration = Duration::from_secs(15);
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How long the home shows heard words that lead to no search.
 const HEARD: Duration = Duration::from_secs(30);
+
+/// How long what a voice agent did stays on screen, and at most while it is busy.
+const ACTIVITY: Duration = Duration::from_secs(5);
+const ACTIVITY_BUSY: Duration = Duration::from_secs(60);
+
+/// How soon a page that replaced another gets it too.
+const ACTIVITY_AGAIN: Duration = Duration::from_millis(250);
 
 /// How often logins are looked at for `keep_logins_alive`.
 const KEEPALIVE_CHECK: Duration = Duration::from_secs(60 * 60);
@@ -221,6 +232,12 @@ impl duck::Host for Router {
     }
 }
 
+/// How long these lines stay on screen; None when there are none.
+fn activity_time(lines: &[ActivityLine]) -> Option<Duration> {
+    let busy = lines.iter().any(|l| l.state == ActivityState::Busy);
+    (!lines.is_empty()).then_some(if busy { ACTIVITY_BUSY } else { ACTIVITY })
+}
+
 fn err(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
@@ -310,6 +327,14 @@ impl Router {
                 }
                 *self.heard.lock().unwrap() = Some((text.clone(), Instant::now()));
                 Ok(json!({ "heard": text }))
+            }
+            Request::Activity { mut lines } => {
+                lines.truncate(8);
+                for line in &mut lines {
+                    line.text = line.text.trim().chars().take(200).collect();
+                }
+                let _ = self.activity.send(lines);
+                Ok(json!({}))
             }
             Request::Screenshot { path } => self.chrome.screenshot(&path).map_err(err),
             Request::Cdp { method, params } => self.chrome.cdp(&method, params).map_err(err),
@@ -642,6 +667,34 @@ impl Router {
             if let Err(e) = self.chrome.show_state(&state) {
                 log!("showing the state: {e:#}");
             }
+        }
+    }
+
+    /// Shows what a voice agent does as soon as it is told, and takes it away when it
+    /// is over. Apart from `show_changes`, which first asks the player. Never returns.
+    fn show_activity(&self, told: &std::sync::mpsc::Receiver<Vec<ActivityLine>>) {
+        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        let mut until = None;
+        let mut lines = Vec::new();
+        loop {
+            let next = match until {
+                Some(_) => told.recv_timeout(ACTIVITY_AGAIN),
+                None => told.recv().map_err(|_| Disconnected),
+            };
+            match next {
+                Ok(new) => {
+                    lines = told.try_iter().last().unwrap_or(new);
+                    until = activity_time(&lines).map(|time| Instant::now() + time);
+                }
+                Err(Timeout) if until.is_some_and(|until| Instant::now() >= until) => {
+                    lines.clear();
+                    until = None;
+                }
+                Err(Timeout) => {}
+                Err(Disconnected) => return,
+            }
+            // A page on its way out does not take it; the next one does.
+            let _ = self.chrome.show_activity(&lines);
         }
     }
 
@@ -979,6 +1032,7 @@ pub fn run() -> Result<()> {
     let listener =
         UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
     let (changed, changes) = std::sync::mpsc::channel();
+    let (activity, told) = std::sync::mpsc::channel();
     let router = Arc::new(Router {
         registry,
         chrome: chrome::Backend::new(changed),
@@ -993,6 +1047,7 @@ pub fn run() -> Result<()> {
         fresh: AtomicBool::new(false),
         recent: Recent::load(&crate::auth::data_dir().join("recent.json")),
         heard: Mutex::default(),
+        activity,
     });
     // Tunnels start when their region is first used.
     router.set_proxy(proxy::load(), false);
@@ -1022,6 +1077,8 @@ pub fn run() -> Result<()> {
     });
     let state_host = router.clone();
     std::thread::spawn(move || state_host.show_changes(&changes));
+    let activity_host = router.clone();
+    std::thread::spawn(move || activity_host.show_activity(&told));
     let watcher = router.clone();
     std::thread::spawn(move || watcher.watch_player());
     let window_host = router.clone();

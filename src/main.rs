@@ -217,6 +217,14 @@ enum Cmd {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Show what a voice agent hears and does in a card over whatever is on. Each
+    /// call gives the whole card, which goes 5 seconds after the last one (a minute
+    /// while a line is busy); `[]` takes it away.
+    Activity {
+        /// JSON: `[{"icon": "mic", "text": "...", "state": "busy"}]`; state is done
+        /// (default), busy, failed or faint.
+        lines: String,
+    },
     /// Search a service (see `tvctl plugins` for which have search) and print
     /// results with URLs for `tvctl open`. Runs in a hidden tab of tvctl's Chrome
     /// (with its logins); the player is not touched.
@@ -735,6 +743,10 @@ fn plan(cmd: Cmd) -> Result<Plan> {
         Cmd::Recent => Request::Recent,
         Cmd::Heard { text } => Request::Heard {
             text: text.join(" "),
+        },
+        Cmd::Activity { lines } => Request::Activity {
+            lines: serde_json::from_str(&lines)
+                .map_err(|e| anyhow::anyhow!("activity lines: {e}"))?,
         },
         Cmd::Screenshot { path } => {
             // The server has a different working directory; send an absolute path.

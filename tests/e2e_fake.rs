@@ -1329,3 +1329,40 @@ fn recently_watched_and_heard() {
         recent()[0]["url"] == url.as_str()
     });
 }
+
+#[test]
+#[ignore]
+fn activity_of_a_voice_agent() {
+    let env = Env::new();
+    env.up_windowed();
+    let wait = Duration::from_secs(20);
+    let shot = |name: &str| {
+        if let Some(dir) = std::env::var_os("TVCTL_E2E_SHOTS") {
+            std::thread::sleep(Duration::from_secs(1));
+            let shot = std::path::Path::new(&dir).join(name);
+            env.ok(&["screenshot", shot.to_str().unwrap()]);
+        }
+    };
+    // What the voice agent does is there at once, over the home and over what plays,
+    // also once another page is open, and goes by itself.
+    let doing = |text: &str| place(&env, "__tvctlActivity", text).is_some();
+    let busy = r#"[{"icon":"mic","text":"B-ban","state":"done"},{"icon":"search","text":"Searching B","state":"busy"}]"#;
+    env.ok(&["activity", busy]);
+    eventually("the activity on the home", wait, || doing("Searching B"));
+    shot("activity-home.png");
+    open(&env, "/video/1", &[]);
+    eventually("the activity over the player", wait, || {
+        doing("Searching B")
+    });
+    env.ok(&[
+        "activity",
+        r#"[{"icon":"x","text":"No results","state":"failed"}]"#,
+    ]);
+    eventually("the next card", wait, || {
+        doing("No results") && !doing("Searching B")
+    });
+    shot("activity-player.png");
+    eventually("no activity", wait, || !doing("No results"));
+    env.ok(&["stop"]);
+    assert!(env.run(&["activity", "nonsense"]).is_err());
+}
