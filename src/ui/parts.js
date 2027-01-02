@@ -103,5 +103,5 @@ if (!globalThis.__tvctlUi) globalThis.__tvctlUi = (() => {
   const heading = (p) => text(p.episode) || text(p.title);
 
   const send = (request) => globalThis.__tvctlInputSend(JSON.stringify(request));
-  return { T, SERVICES, OPTIONS, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
+  return { ICONS, T, SERVICES, OPTIONS, QUALITIES, make, icon, button, face, fullscreenFace, layer, middle, clock, text, language, code, playing, heading, send };
 })();

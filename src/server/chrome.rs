@@ -25,7 +25,7 @@ use crate::input;
 use crate::layout::{self, Rect};
 use crate::loading;
 use crate::plugin::{AuthSite, LoginMode, Plugin};
-use crate::protocol::{Switch, WindowOpts};
+use crate::protocol::{ActivityLine, Switch, WindowOpts};
 use crate::proxy;
 
 const DEFAULT_SIZE: (f64, f64) = (960.0, 540.0);
@@ -341,14 +341,21 @@ impl Backend {
 
     /// Gives the page the state to draw.
     pub fn show_state(&self, state: &Value) -> Result<()> {
+        self.tell_page(&input::state_script(state), Duration::from_secs(5))
+    }
+
+    /// Gives the page what a voice agent does.
+    pub fn show_activity(&self, lines: &[ActivityLine]) -> Result<()> {
+        // It is given again soon: no waiting for a page that hangs.
+        self.tell_page(&input::activity_script(lines), Duration::from_secs(1))
+    }
+
+    /// Runs a script in the world of tvctl's page script.
+    fn tell_page(&self, script: &str, timeout: Duration) -> Result<()> {
         let (inst, player) = self.shown().context("no window")?;
         let call = |method: &str, params: Value| {
-            inst.cdp.call(
-                method,
-                params,
-                Some(&player.session_id),
-                Duration::from_secs(5),
-            )
+            inst.cdp
+                .call(method, params, Some(&player.session_id), timeout)
         };
         let tree = call("Page.getFrameTree", json!({}))?;
         // Returns the world the page script runs in.
@@ -359,7 +366,7 @@ impl Backend {
         call(
             "Runtime.evaluate",
             json!({
-                "expression": input::state_script(state),
+                "expression": script,
                 "contextId": world["executionContextId"],
             }),
         )?;

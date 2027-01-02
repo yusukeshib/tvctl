@@ -86,4 +86,12 @@ svg { width: 3.2vh; height: 3.2vh; fill: none; stroke: currentColor; stroke-widt
 .flash.fill svg { fill: currentColor; }
 .flash b { padding: .6vh 2.2vh; border-radius: 3vh; background: var(--shade); max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes flash { 0% { opacity: 0; transform: translate(-50%, -50%) scale(.8); } 15%, 56% { opacity: 1; transform: translate(-50%, -50%); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.15); } }
+.activity { position: absolute; top: 3.6vh; right: 3.6vh; max-width: 62vh; display: flex; flex-direction: column; gap: 1vh; padding: 1.6vh 2.4vh; border-radius: 2vh; background: #141416e0; color: #fff; font: 500 var(--m)/1.35 -apple-system, system-ui, "Hiragino Sans", sans-serif; animation: appear .12s ease-out both; }
+.did { display: flex; gap: 1.2vh; }
+.did svg, .did s { flex: none; width: 2.4vh; height: 2.4vh; margin-top: .4vh; }
+.did span { min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.did.busy::after { content: ""; flex: none; width: 2vh; height: 2vh; margin-top: .6vh; border-radius: 50%; border: .3vh solid var(--line); border-top-color: #fff; animation: spin 1s linear infinite; }
+.did.failed { color: #ff9a8f; }
+.did.faint { color: var(--dim); font-size: var(--s); }
+@keyframes appear { from { opacity: 0; transform: translateY(-1vh); } }
 [hidden] { display: none !important; }
